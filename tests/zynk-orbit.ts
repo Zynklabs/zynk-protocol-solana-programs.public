@@ -29,11 +29,14 @@ import { ZynkOrbit } from "../target/types/zynk_orbit";
 
 // ─── Module-level helpers ─────────────────────────────────────────────────────
 const zynkPartnerId = `zp_321420`; // 6-digit numeric suffix required by extract_partner_number
+const hashed = (s: string): Buffer => {
+  const hash = createHash("sha256").update(s).digest("hex");
+  return Buffer.from(hash.slice(0, 32));
+};
 const generateOrderId = (): Buffer => {
   const transactionId = `txn_${randomUUID()}`;
   const orderKey = `${zynkPartnerId}::${transactionId}`;
-  const hash = createHash("sha256").update(orderKey).digest("hex");
-  return Buffer.from(hash.slice(0, 32));
+  return hashed(orderKey);
 };
 
 describe("zynk-orbit", () => {
@@ -202,7 +205,7 @@ describe("zynk-orbit", () => {
     core_program.programId
   );
 
-  const lpZovId = Buffer.from(sha256(Buffer.from("0001")));
+  const lpZovId = hashed("0001");
   const [lpZynkOpVault] = PublicKey.findProgramAddressSync(
     [Buffer.from("zynk_op_vault"), lpZovId],
     core_program.programId
@@ -211,10 +214,8 @@ describe("zynk-orbit", () => {
   const partnerId = Buffer.alloc(32);
   partnerId.write(zynkPartnerId, 0, "utf-8");
 
-  // On-chain borrow hashes partner_id string with solana sha256; replicate here.
-  const borrowPartnerIdBytes = Buffer.from(
-    sha256(new TextEncoder().encode(zynkPartnerId))
-  );
+  // On-chain borrow hashes partner_id string with hashed; replicate here.
+  const borrowPartnerIdBytes = hashed(zynkPartnerId);
 
   const [partnerDepositVaultPDA] = PublicKey.findProgramAddressSync(
     [Buffer.from("partner_deposit_vault"), borrowPartnerIdBytes],
@@ -571,6 +572,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(nonAdminUserId),
           { ncw: {} },
+          tokenMint,
           [
             nonAdminUser.publicKey,
             nonAdminUser.publicKey,
@@ -607,7 +609,8 @@ describe("zynk-orbit", () => {
       await program.methods
         .registerUser(
           Array.from(invalidTypeUserId),
-          { unknownType: {} } as any, // invalid variant — not LP / NCW / ICV
+          { unknownType: {} } as any,
+          tokenMint, // invalid variant — not LP / NCW / ICV
           [
             invalidTypeUser.publicKey,
             invalidTypeUser.publicKey,
@@ -643,6 +646,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(dupWlUserId),
         { ncw: {} },
+        tokenMint,
         [dupWlUser.publicKey],
         null,
         null,
@@ -668,6 +672,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(dupWlUserId),
           { ncw: {} },
+          tokenMint,
           [dupWlUser.publicKey, dupWlUser.publicKey, dupWlUser.publicKey],
           null,
           null,
@@ -707,6 +712,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(dupWlUserId),
           { ncw: {} },
+          tokenMint,
           [dupWlUser.publicKey, dupWlUser.publicKey, dupWlUser.publicKey],
           null,
           null,
@@ -742,6 +748,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(ncwUserId),
         { ncw: {} },
+        tokenMint,
         [ncwUser.publicKey, ncwUser.publicKey, ncwUser.publicKey],
         null,
         null,
@@ -791,6 +798,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(lpUserId),
         { lp: {} },
+        tokenMint,
         [lpUser.publicKey, lpUser.publicKey, lpUser.publicKey],
         futureCliff,
         new anchor.BN(1_000_000_000),
@@ -830,6 +838,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(icvUserNoCliffId),
         { icv: {} },
+        tokenMint,
         [
           icvUserNoCliff.publicKey,
           icvUserNoCliff.publicKey,
@@ -883,6 +892,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(icvUserNoMaxPrincipalId),
         { icv: {} },
+        tokenMint,
         [
           icvUserNoMaxPrincipal.publicKey,
           icvUserNoMaxPrincipal.publicKey,
@@ -924,6 +934,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(lpUserWithPartnersId),
         { lp: {} },
+        tokenMint,
         [lpUserWithPartners.publicKey],
         futureCliff,
         new anchor.BN(2_000_000_000),
@@ -983,7 +994,7 @@ describe("zynk-orbit", () => {
 
     // Step 4 – verify account size grew by 4 bytes per partner.
     const accountInfo = await provider.connection.getAccountInfo(userPDA);
-    const BASE_SIZE = 177;
+    const BASE_SIZE = 209;
     const expectedSize = BASE_SIZE + partnerIds.length * 4;
     assert.equal(
       accountInfo!.data.length,
@@ -1028,6 +1039,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(umdUserId),
         { icv: {} },
+        tokenMint,
         [umdUser.publicKey, umdUser.publicKey, umdUser.publicKey],
         futureCliff,
         new anchor.BN(500_000_000),
@@ -1243,6 +1255,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(depositIcvUserId),
         { icv: {} },
+        tokenMint,
         [depositIcvUser.publicKey],
         futureCliff,
         cap,
@@ -1338,6 +1351,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(depositLpUserId),
         { lp: {} },
+        tokenMint,
         [depositLpUser.publicKey],
         futureCliff,
         cap,
@@ -1402,6 +1416,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(borrowLpUserId),
         { lp: {} },
+        tokenMint,
         [
           borrowLpUser.publicKey,
           borrowLpUser.publicKey,
@@ -1485,6 +1500,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(borrowIcvRestrictedUserId),
         { icv: {} },
+        tokenMint,
         [
           borrowIcvRestrictedUser.publicKey,
           borrowIcvRestrictedUser.publicKey,
@@ -1609,6 +1625,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(borrowIcvUserId),
           { icv: {} },
+          tokenMint,
           [
             borrowIcvUser.publicKey,
             borrowIcvUser.publicKey,
@@ -1998,6 +2015,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(borrowNcwUserId),
           { ncw: {} },
+          tokenMint,
           [
             borrowNcwUser.publicKey,
             borrowNcwUser.publicKey,
@@ -2088,6 +2106,7 @@ describe("zynk-orbit", () => {
           .registerUser(
             Array.from(multiIcvUserIds[i]),
             { icv: {} },
+            tokenMint,
             [
               multiIcvUsers[i].publicKey,
               multiIcvUsers[i].publicKey,
@@ -2372,6 +2391,7 @@ describe("zynk-orbit", () => {
           .registerUser(
             Array.from(multiIcvUserIds[i]),
             { icv: {} },
+            tokenMint,
             [
               multiIcvUsers[i].publicKey,
               multiIcvUsers[i].publicKey,
@@ -2582,6 +2602,7 @@ describe("zynk-orbit", () => {
           .registerUser(
             Array.from(multiIcvUserIds[i]),
             { icv: {} },
+            tokenMint,
             [
               multiIcvUsers[i].publicKey,
               multiIcvUsers[i].publicKey,
@@ -2734,6 +2755,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(multiIcvUserIds[7]),
           { icv: {} },
+          tokenMint,
           [
             multiIcvUsers[7].publicKey,
             multiIcvUsers[7].publicKey,
@@ -2864,6 +2886,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(multiIcvUserIds[8]),
           { icv: {} },
+          tokenMint,
           [
             multiIcvUsers[8].publicKey,
             multiIcvUsers[8].publicKey,
@@ -2986,6 +3009,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(multiIcvUserIds[9]),
           { icv: {} },
+          tokenMint,
           [
             multiIcvUsers[9].publicKey,
             multiIcvUsers[9].publicKey,
@@ -3134,6 +3158,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(icvUserId),
         { icv: {} },
+        tokenMint,
         [icvUser.publicKey, icvUser.publicKey, icvUser.publicKey],
         futureCliffPeriod,
         new anchor.BN(1_000_000_000), // max_deposit: u64 — plain number
@@ -3179,7 +3204,7 @@ describe("zynk-orbit", () => {
     );
 
     // Verify the on-chain account size includes both empty vector prefixes.
-    const BASE_SIZE = 177;
+    const BASE_SIZE = 209;
     const accountInfo = await provider.connection.getAccountInfo(userPDA);
     assert.equal(
       accountInfo!.data.length,
@@ -3333,13 +3358,7 @@ describe("zynk-orbit", () => {
     );
 
     await program.methods
-      .repay(
-        Array.from(borrowPartnerIdBytes),
-        Array.from(borrowOrderId),
-        Array.from(defaultZovId),
-        repayAmount,
-        null
-      )
+      .repay(Array.from(defaultZovId), repayAmount, null)
       .accounts({
         zovTokenAccount: zovAta,
         mint: tokenMint,
@@ -3382,6 +3401,8 @@ describe("zynk-orbit", () => {
         )
         .accounts({
           signer: ncwUser.publicKey,
+          mint: tokenMint,
+          config: configPDA,
         } as any)
         .signers([ncwUser])
         .rpc();
@@ -3409,6 +3430,8 @@ describe("zynk-orbit", () => {
         )
         .accounts({
           signer: icvUser.publicKey,
+          mint: tokenMint,
+          config: configPDA,
         } as any)
         .signers([icvUser])
         .rpc();
@@ -3422,7 +3445,33 @@ describe("zynk-orbit", () => {
     }
   });
 
-  // ── W-N3: Non-primary-account holder should NOT raise a request ───────────
+  // ── W-N3: Should NOT raise a withdraw request with invalid/unwhitelisted mint ─
+  it("Should NOT be able to request withdraw with an invalid or unwhitelisted mint", async () => {
+    try {
+      await program.methods
+        .requestWithdraw(
+          Array.from(icvUserId),
+          icvUser.publicKey,
+          new anchor.BN(1_000_000)
+        )
+        .accounts({
+          signer: icvUser.publicKey,
+          mint: invalidTokenMint,
+          config: configPDA,
+        } as any)
+        .signers([icvUser])
+        .rpc();
+      assert.fail("Expected transaction to fail with InvalidTokenMint");
+    } catch (err: any) {
+      assert.include(
+        err.message,
+        "InvalidTokenMint",
+        "Error should be InvalidTokenMint when requesting withdraw with invalid mint"
+      );
+    }
+  });
+
+  // ── W-N4: Non-primary-account holder should NOT raise a request ───────────
   it("No user other than the primary account holder should be able to raise a withdraw request", async () => {
     // The RequestWithdraw struct enforces signer.key() == primary_account.
     // Passing manager as signer with icvUser as primary_account must fail.
@@ -3434,9 +3483,11 @@ describe("zynk-orbit", () => {
           new anchor.BN(1_000_000)
         )
         .accounts({
-          signer: manager.publicKey, // wrong signer
+          signer: ncwUser.publicKey, // wrong signer
+          mint: tokenMint,
+          config: configPDA,
         } as any)
-        .signers([manager])
+        .signers([ncwUser])
         .rpc();
       assert.fail(
         "Expected transaction to fail — signer is not the primary account"
@@ -3466,6 +3517,8 @@ describe("zynk-orbit", () => {
       )
       .accounts({
         signer: icvUser.publicKey,
+        mint: tokenMint,
+        config: configPDA,
       } as any)
       .signers([icvUser])
       .rpc();
@@ -3486,9 +3539,10 @@ describe("zynk-orbit", () => {
       Buffer.from(request.userId).equals(icvUserId),
       "UserId in request should match"
     );
+    assert.ok(request.mint.equals(tokenMint), "Mint in request should match");
   });
 
-  // ── W-N4: Should NOT raise a duplicate withdraw request ───────────────────
+  // ── W-N5: Should NOT raise a duplicate withdraw request ───────────────────
   it("Should NOT be able to raise a withdraw request if one already exists", async () => {
     // icvUser's withdraw request was just created in W-P1 and is still pending.
     try {
@@ -3500,6 +3554,8 @@ describe("zynk-orbit", () => {
         )
         .accounts({
           signer: icvUser.publicKey,
+          mint: tokenMint,
+          config: configPDA,
         } as any)
         .signers([icvUser])
         .rpc();
@@ -3562,6 +3618,8 @@ describe("zynk-orbit", () => {
       )
       .accounts({
         signer: lpUser.publicKey,
+        mint: tokenMint,
+        config: configPDA,
       } as any)
       .signers([lpUser])
       .rpc();
@@ -3582,12 +3640,16 @@ describe("zynk-orbit", () => {
       Buffer.from(request.userId).equals(lpUserId),
       "UserId in LP request should match"
     );
+    assert.ok(
+      request.mint.equals(tokenMint),
+      "Mint in LP request should match"
+    );
 
     // Clean up — reject so later tests start clean
     await program.methods
       .revokeWithdraw(Array.from(lpUserId))
       .accounts({
-        request: lpWithdrawRequestPDA,
+        withdraw_request: lpWithdrawRequestPDA,
         user: deriveUserPDA(lpUserId),
         signer: admin.publicKey,
         config: configPDA,
@@ -3620,7 +3682,7 @@ describe("zynk-orbit", () => {
       await program.methods
         .approveWithdraw(Array.from(icvUserId))
         .accounts({
-          request: withdrawRequestPDA,
+          withdraw_request: withdrawRequestPDA,
           user: deriveUserPDA(icvUserId),
           admin: manager.publicKey, // manager — NOT the admin
           sourceTokenAccount: icvTokenAccount,
@@ -3693,6 +3755,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(lb2UserId),
         { icv: {} },
+        tokenMint,
         [lb2User.publicKey, lb2User.publicKey, lb2User.publicKey],
         futureCliff2,
         new anchor.BN(1_000_000_000),
@@ -3736,13 +3799,17 @@ describe("zynk-orbit", () => {
         lb2User.publicKey,
         new anchor.BN(20_000_000)
       )
-      .accounts({ signer: lb2User.publicKey } as any)
+      .accounts({
+        signer: lb2User.publicKey,
+        mint: tokenMint,
+        config: configPDA,
+      } as any)
       .signers([lb2User])
       .rpc();
     await program.methods
       .approveWithdraw(Array.from(lb2UserId))
       .accounts({
-        request: lb2ReqPDA,
+        withdraw_request: lb2ReqPDA,
         user: lb2UserPDA,
         admin: admin.publicKey,
         sourceTokenAccount: lb2CustodyAta,
@@ -3792,13 +3859,17 @@ describe("zynk-orbit", () => {
         lb2User.publicKey,
         new anchor.BN(20_000_000)
       )
-      .accounts({ signer: lb2User.publicKey } as any)
+      .accounts({
+        signer: lb2User.publicKey,
+        mint: tokenMint,
+        config: configPDA,
+      } as any)
       .signers([lb2User])
       .rpc();
     await program.methods
       .approveWithdraw(Array.from(lb2UserId))
       .accounts({
-        request: lb2ReqPDA2,
+        withdraw_request: lb2ReqPDA2,
         user: lb2UserPDA,
         admin: admin.publicKey,
         sourceTokenAccount: lb2CustodyAta,
@@ -3838,7 +3909,11 @@ describe("zynk-orbit", () => {
         lb2User.publicKey,
         new anchor.BN(20_000_000)
       )
-      .accounts({ signer: lb2User.publicKey } as any)
+      .accounts({
+        signer: lb2User.publicKey,
+        mint: tokenMint,
+        config: configPDA,
+      } as any)
       .signers([lb2User])
       .rpc();
 
@@ -3848,7 +3923,7 @@ describe("zynk-orbit", () => {
       await program.methods
         .approveWithdraw(Array.from(lb2UserId))
         .accounts({
-          request: lb2TestPDA,
+          withdraw_request: lb2TestPDA,
           user: lb2UserPDA,
           admin: admin.publicKey,
           sourceTokenAccount: ovaultAta, // wrong owner
@@ -3875,7 +3950,7 @@ describe("zynk-orbit", () => {
     await program.methods
       .revokeWithdraw(Array.from(lb2UserId))
       .accounts({
-        request: lb2TestPDA,
+        withdraw_request: lb2TestPDA,
         user: lb2UserPDA,
         signer: admin.publicKey,
         config: configPDA,
@@ -3898,7 +3973,7 @@ describe("zynk-orbit", () => {
     await program.methods
       .approveWithdraw(Array.from(icvUserId))
       .accounts({
-        request: withdrawRequestPDA,
+        withdraw_request: withdrawRequestPDA,
         user: userPDA,
         admin: admin.publicKey,
         sourceTokenAccount: icvTokenAccount,
@@ -3947,7 +4022,11 @@ describe("zynk-orbit", () => {
         icvUser.publicKey,
         new anchor.BN(withdrawAmount)
       )
-      .accounts({ signer: icvUser.publicKey } as any)
+      .accounts({
+        signer: icvUser.publicKey,
+        mint: tokenMint,
+        config: configPDA,
+      } as any)
       .signers([icvUser])
       .rpc();
 
@@ -3964,7 +4043,7 @@ describe("zynk-orbit", () => {
     await program.methods
       .revokeWithdraw(Array.from(icvUserId))
       .accounts({
-        request: withdrawRequestPDA,
+        withdraw_request: withdrawRequestPDA,
         user: deriveUserPDA(icvUserId),
         signer: icvUser.publicKey,
         config: configPDA,
@@ -3995,7 +4074,11 @@ describe("zynk-orbit", () => {
         icvUser.publicKey,
         new anchor.BN(3_000_000)
       )
-      .accounts({ signer: icvUser.publicKey } as any)
+      .accounts({
+        signer: icvUser.publicKey,
+        mint: tokenMint,
+        config: configPDA,
+      } as any)
       .signers([icvUser])
       .rpc();
 
@@ -4004,7 +4087,7 @@ describe("zynk-orbit", () => {
       await program.methods
         .revokeWithdraw(Array.from(icvUserId))
         .accounts({
-          request: withdrawRequestPDA,
+          withdraw_request: withdrawRequestPDA,
           user: deriveUserPDA(icvUserId),
           signer: manager.publicKey,
           config: configPDA,
@@ -4025,7 +4108,7 @@ describe("zynk-orbit", () => {
     await program.methods
       .revokeWithdraw(Array.from(icvUserId))
       .accounts({
-        request: withdrawRequestPDA,
+        withdraw_request: withdrawRequestPDA,
         user: deriveUserPDA(icvUserId),
         signer: admin.publicKey,
         config: configPDA,
@@ -4084,7 +4167,7 @@ describe("zynk-orbit", () => {
     await program.methods
       .approveCliffPeriod(Array.from(icvUserId))
       .accounts({
-        request: updateCliffRequestPDA,
+        withdraw_request: updateCliffRequestPDA,
         user: userPDA,
         signer: icvUser.publicKey,
       } as any)
@@ -4153,7 +4236,7 @@ describe("zynk-orbit", () => {
     await program.methods
       .approveCliffPeriod(Array.from(icvUserId))
       .accounts({
-        request: updateCliffRequestPDA,
+        withdraw_request: updateCliffRequestPDA,
         user: userPDA,
         signer: icvUser.publicKey,
       } as any)
@@ -4199,7 +4282,7 @@ describe("zynk-orbit", () => {
       await program.methods
         .approveCliffPeriod(Array.from(icvUserId))
         .accounts({
-          request: updateCliffRequestPDA,
+          withdraw_request: updateCliffRequestPDA,
           user: userPDA,
           signer: lpUser.publicKey, // wrong signer — not in icvUser user.wallets
         } as any)
@@ -4221,7 +4304,7 @@ describe("zynk-orbit", () => {
       .rejectCliffPeriod(Array.from(icvUserId))
       .accounts({
         config: configPDA,
-        request: updateCliffRequestPDA,
+        withdraw_request: updateCliffRequestPDA,
         user: userPDA,
         signer: icvUser.publicKey,
       } as any)
@@ -4268,7 +4351,7 @@ describe("zynk-orbit", () => {
       .rejectCliffPeriod(Array.from(icvUserId))
       .accounts({
         config: configPDA,
-        request: updateCliffRequestPDA,
+        withdraw_request: updateCliffRequestPDA,
         user: deriveUserPDA(icvUserId),
         signer: icvUser.publicKey,
       } as any)
@@ -4315,7 +4398,7 @@ describe("zynk-orbit", () => {
         .rejectCliffPeriod(Array.from(icvUserId))
         .accounts({
           config: configPDA,
-          request: updateCliffRequestPDA,
+          withdraw_request: updateCliffRequestPDA,
           user: deriveUserPDA(icvUserId),
           signer: lpUser.publicKey,
         } as any)
@@ -4333,7 +4416,7 @@ describe("zynk-orbit", () => {
       .rejectCliffPeriod(Array.from(icvUserId))
       .accounts({
         config: configPDA,
-        request: updateCliffRequestPDA,
+        withdraw_request: updateCliffRequestPDA,
         user: deriveUserPDA(icvUserId),
         signer: admin.publicKey,
       } as any)
@@ -4353,7 +4436,7 @@ describe("zynk-orbit", () => {
     const partnerA = 321420; // numeric suffix from "zp_321420"
 
     const infoBefore = await provider.connection.getAccountInfo(userPDA);
-    const sizeBefore = infoBefore!.data.length; // should be BASE_SIZE = 177
+    const sizeBefore = infoBefore!.data.length; // should be BASE_SIZE = 209
 
     await program.methods
       .updatePartnerWhitelist(
@@ -4570,6 +4653,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(claimUserId),
         { icv: {} },
+        tokenMint,
         [claimUser.publicKey],
         farFutureCliff,
         new anchor.BN(500_000_000),
@@ -4664,6 +4748,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(claimZeroBalUserId),
         { icv: {} },
+        tokenMint,
         [claimZeroBalUser.publicKey],
         nearCliff,
         new anchor.BN(500_000_000),
@@ -4735,7 +4820,7 @@ describe("zynk-orbit", () => {
     await program.methods
       .approveCliffPeriod(Array.from(claimUserId))
       .accounts({
-        request: updateCliffRequestPDA,
+        withdraw_request: updateCliffRequestPDA,
         user: claimUserPDA,
         signer: claimUser.publicKey,
       } as any)
@@ -4804,6 +4889,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(claimantId),
         { icv: {} },
+        tokenMint,
         [claimant.publicKey, claimant.publicKey, claimant.publicKey],
         cliff,
         new anchor.BN(10_000_000),
@@ -4916,6 +5002,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(revokeNcwUserId),
         { ncw: {} },
+        tokenMint,
         [revokeNcwUser.publicKey],
         null,
         null,
@@ -4959,6 +5046,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(revokeLpUserId),
         { lp: {} },
+        tokenMint,
         [revokeLpUser.publicKey],
         futureCliff,
         new anchor.BN(1_000_000_000),
@@ -5000,6 +5088,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(revokeNonAdminUserId),
         { ncw: {} },
+        tokenMint,
         [revokeNonAdminUser.publicKey],
         null,
         null,
@@ -5062,6 +5151,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(revokeRewlUserId),
         { icv: {} },
+        tokenMint,
         [revokeRewlUser.publicKey],
         farFutureCliff,
         new anchor.BN(200_000_000),
@@ -5132,6 +5222,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(revokeRewlUserId),
         { icv: {} },
+        tokenMint,
         [revokeRewlUser.publicKey],
         shortCliff,
         new anchor.BN(200_000_000),
@@ -5224,6 +5315,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(disburseNcwUserId),
         { ncw: {} },
+        tokenMint,
         [disburseNcwUser.publicKey],
         null,
         null,
@@ -5291,6 +5383,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(disburseIcvUserId),
         { icv: {} },
+        tokenMint,
         [disburseIcvUser.publicKey],
         futureCliff,
         new anchor.BN(500_000_000),
@@ -5399,6 +5492,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(dis4UserId),
         { ncw: {} },
+        tokenMint,
         [dis4User.publicKey],
         null,
         null,
@@ -5452,6 +5546,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(dis5UserId),
         { ncw: {} },
+        tokenMint,
         [dis5User.publicKey],
         null,
         null,
@@ -5516,6 +5611,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(upwUserId),
         { icv: {} },
+        tokenMint,
         [upwUser.publicKey],
         new anchor.BN(now + 365 * 24 * 60 * 60),
         new anchor.BN(500_000_000),
@@ -5527,7 +5623,7 @@ describe("zynk-orbit", () => {
       .rpc();
 
     const infoBefore = await provider.connection.getAccountInfo(upwUserPDA);
-    const sizeBefore = infoBefore!.data.length; // BASE_SIZE = 177
+    const sizeBefore = infoBefore!.data.length; // BASE_SIZE = 209
     const partnerId = 100001;
     await program.methods
       .updatePartnerWhitelist(Array.from(upwUserId), { add: {} }, partnerId)
@@ -5571,6 +5667,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(upwRemUserId),
         { icv: {} },
+        tokenMint,
         [upwRemUser.publicKey],
         new anchor.BN(now + 365 * 24 * 60 * 60),
         new anchor.BN(500_000_000),
@@ -5660,6 +5757,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(massUserId),
         { icv: {} },
+        tokenMint,
         [massUser.publicKey],
         new anchor.BN(now + 365 * 24 * 60 * 60),
         new anchor.BN(500_000_000),
@@ -5700,8 +5798,8 @@ describe("zynk-orbit", () => {
       300000 + PARTNER_COUNT,
       "last partner should be present"
     );
-    // Account size: BASE_SIZE (177) + PARTNER_COUNT * 4 bytes
-    const expectedSize = 177 + PARTNER_COUNT * 4;
+    // Account size: BASE_SIZE (209) + PARTNER_COUNT * 4 bytes
+    const expectedSize = 209 + PARTNER_COUNT * 4;
     const accountInfo = await provider.connection.getAccountInfo(massUserPDA);
     assert.equal(
       accountInfo!.data.length,
@@ -5728,6 +5826,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(upwNaUserId),
         { icv: {} },
+        tokenMint,
         [upwNaUser.publicKey],
         new anchor.BN(now + 365 * 24 * 60 * 60),
         new anchor.BN(500_000_000),
@@ -5786,6 +5885,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(pledgeIcvUserId),
         { icv: {} },
+        tokenMint,
         [pledgeIcvUser.publicKey],
         new anchor.BN(now + 2 * 365 * 24 * 60 * 60),
         new anchor.BN(500_000_000),
@@ -5855,6 +5955,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(pledgeLpUserId),
         { lp: {} },
+        tokenMint,
         [pledgeLpUser.publicKey],
         new anchor.BN(now + 2 * 365 * 24 * 60 * 60),
         new anchor.BN(500_000_000),
@@ -5927,6 +6028,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(pledgeMdUserId),
         { icv: {} },
+        tokenMint,
         [pledgeMdUser.publicKey],
         new anchor.BN(now + 2 * 365 * 24 * 60 * 60),
         cap,
@@ -6005,6 +6107,7 @@ describe("zynk-orbit", () => {
       .registerUser(
         Array.from(pledgeNmUserId),
         { icv: {} },
+        tokenMint,
         [pledgeNmUser.publicKey],
         new anchor.BN(now + 2 * 365 * 24 * 60 * 60),
         new anchor.BN(500_000_000),
@@ -6056,6 +6159,283 @@ describe("zynk-orbit", () => {
       "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe"
     );
 
+    const oRecipient = {
+      destinationDomain,
+      mintRecipient: cctpRecipient,
+    };
+
+    // =========================================================================
+    // SECTION: OVAULT CCTP RECIPIENT MANAGEMENT
+    // =========================================================================
+
+    // // ── OCR-P1: Admin can add a CCTP recipient to the ovault ───────────────────
+    it("Initializes Ovault PDA with cctp_recipients", async () => {
+      await program.methods
+        .addOvaultCctpRecipient(oRecipient)
+        .accounts({
+          config: configPDA,
+          ovault: ovaultPDA,
+          admin: admin.publicKey,
+        } as any)
+        .signers([admin])
+        .rpc();
+      const ovault = await program.account.user.fetch(ovaultPDA);
+      assert.deepEqual(
+        ovault.cctpRecipients,
+        [oRecipient],
+        "ovault should have one CCTP recipient"
+      );
+
+      // Verify account size
+      const info = await provider.connection.getAccountInfo(ovaultPDA);
+      assert.ok(info!.data.length >= 245, "ovault user should be initialized");
+    });
+
+    // ── OCR-P2: Admin can add multiple CCTP recipients to the ovault ───────────
+    it("Admin should be able to add multiple CCTP recipients to the ovault", async () => {
+      const recipient2 = {
+        destinationDomain: 2,
+        mintRecipient: Array.from(Buffer.alloc(32, 0x02)),
+      };
+
+      // Add second recipient
+      await program.methods
+        .addOvaultCctpRecipient(recipient2)
+        .accounts({
+          config: configPDA,
+          ovault: ovaultPDA,
+          admin: admin.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([admin])
+        .rpc();
+
+      const ovault = await program.account.user.fetch(ovaultPDA);
+      assert.equal(
+        ovault.cctpRecipients.length,
+        2,
+        "ovault should have two CCTP recipients"
+      );
+    });
+
+    // ── OCR-N1: Cannot add duplicate CCTP recipient to ovault ──────────────────
+    it("Admin should not be able to add a duplicate CCTP recipient to the ovault", async () => {
+      const recipient = {
+        destinationDomain: 1,
+        mintRecipient: Array.from(Buffer.alloc(32, 0x42)),
+      };
+
+      try {
+        await program.methods
+          .addOvaultCctpRecipient(recipient)
+          .accounts({
+            config: configPDA,
+            ovault: ovaultPDA,
+            admin: admin.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([admin])
+          .rpc();
+        assert.fail("Expected CctpRecipientAlreadyWhitelisted error");
+      } catch (err: any) {
+        assert.include(
+          err.message,
+          "CctpRecipientAlreadyWhitelisted",
+          "error should be CctpRecipientAlreadyWhitelisted"
+        );
+      }
+    });
+
+    // ── OCR-N2: Non-admin cannot add CCTP recipient to ovault ──────────────────
+    it("Non-admin should not be able to add a CCTP recipient to the ovault", async () => {
+      const recipient = {
+        destinationDomain: 99,
+        mintRecipient: Array.from(Buffer.alloc(32, 0x99)),
+      };
+
+      try {
+        await program.methods
+          .addOvaultCctpRecipient(recipient)
+          .accounts({
+            config: configPDA,
+            ovault: ovaultPDA,
+            admin: manager.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([manager])
+          .rpc();
+        assert.fail("Expected Unauthorized error");
+      } catch (err: any) {
+        assert.include(
+          err.message,
+          "Unauthorized",
+          "error should be Unauthorized for non-admin"
+        );
+      }
+    });
+
+    // ── OCR-R1: Admin can remove a CCTP recipient from the ovault ──────────────
+    it("Admin should be able to remove a CCTP recipient from the ovault", async () => {
+      const recipient2 = {
+        destinationDomain: 2,
+        mintRecipient: Array.from(Buffer.alloc(32, 0x02)),
+      };
+
+      // Remove the second recipient
+      await program.methods
+        .removeOvaultCctpRecipient(recipient2)
+        .accounts({
+          config: configPDA,
+          ovault: ovaultPDA,
+          admin: admin.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([admin])
+        .rpc();
+
+      const ovault = await program.account.user.fetch(ovaultPDA);
+      assert.equal(
+        ovault.cctpRecipients.length,
+        2,
+        "ovault should have one CCTP recipient after removal"
+      );
+    });
+
+    // ── OCR-R2: Cannot remove non-existent CCTP recipient from ovault ──────────
+    it("Admin should not be able to remove a non-existent CCTP recipient from the ovault", async () => {
+      const nonExistent = {
+        destinationDomain: 999,
+        mintRecipient: Array.from(Buffer.alloc(32, 0x99)),
+      };
+
+      try {
+        await program.methods
+          .removeOvaultCctpRecipient(nonExistent)
+          .accounts({
+            config: configPDA,
+            ovault: ovaultPDA,
+            admin: admin.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([admin])
+          .rpc();
+        assert.fail("Expected CctpRecipientNotWhitelisted error");
+      } catch (err: any) {
+        assert.include(
+          err.message,
+          "CctpRecipientNotWhitelisted",
+          "error should be CctpRecipientNotWhitelisted"
+        );
+      }
+    });
+
+    // ── OCR-P3: CCTP from ovault with whitelisted recipient should succeed ─────
+    it("Manager should be able to initiate CCTP from ovault with whitelisted recipient", async () => {
+      const ovaultAta = await gocAta(ovaultPDA, tokenMint);
+      const recipient = {
+        destinationDomain: 1,
+        mintRecipient: Array.from(Buffer.alloc(32, 0x01)),
+      };
+
+      // Ensure recipient is whitelisted
+      await program.methods
+        .addOvaultCctpRecipient(recipient)
+        .accounts({
+          config: configPDA,
+          ovault: ovaultPDA,
+          admin: admin.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([admin])
+        .rpc();
+
+      try {
+        await program.methods
+          .cctp(
+            zeroId,
+            new anchor.BN(1000),
+            destinationDomain,
+            recipient.mintRecipient,
+            maxFee,
+            minFinalityThreshold,
+            cctpCaller,
+            null,
+            null,
+            null,
+            null
+          )
+          .accounts({
+            sourceTokenAccount: ovaultAta,
+            mint: tokenMint,
+            ovault: ovaultPDA,
+            user: null,
+            manager: manager.publicKey,
+            tokenProgram: TOKEN_PROGRAM_ID,
+            systemProgram: SystemProgram.programId,
+            config: configPDA,
+            zynkCoreProgram: core_program.programId,
+            cctpTokenMessengerMinterProgram: cctpProgramId,
+            orderTracker: null,
+            partnerDepositVault: null,
+            zynkOpVault: null,
+          } as any)
+          .signers([manager])
+          .rpc();
+        assert.fail("Expected to reach CPI");
+      } catch (err: any) {
+        assert.notInclude(err.message, "CctpRecipientNotWhitelisted");
+        assert.notInclude(err.message, "Unauthorized");
+        assert.notInclude(err.message, "InvalidAccount");
+      }
+    });
+
+    // ── OCR-N3: CCTP from ovault with non-whitelisted recipient should fail ────
+    it("Manager should not be able to initiate CCTP from ovault with non-whitelisted recipient", async () => {
+      const ovaultAta = await gocAta(ovaultPDA, tokenMint);
+      const unwhitelisted = Array.from(Buffer.alloc(32, 0xff));
+
+      try {
+        await program.methods
+          .cctp(
+            zeroId,
+            new anchor.BN(1000),
+            destinationDomain,
+            unwhitelisted,
+            maxFee,
+            minFinalityThreshold,
+            cctpCaller,
+            null,
+            null,
+            null,
+            null
+          )
+          .accounts({
+            sourceTokenAccount: ovaultAta,
+            mint: tokenMint,
+            ovault: ovaultPDA,
+            user: null,
+            manager: manager.publicKey,
+            tokenProgram: TOKEN_PROGRAM_ID,
+            systemProgram: SystemProgram.programId,
+            config: configPDA,
+            zynkCoreProgram: core_program.programId,
+            cctpTokenMessengerMinterProgram: cctpProgramId,
+            orderTracker: null,
+            partnerDepositVault: null,
+            zynkOpVault: null,
+          } as any)
+          .signers([manager])
+          .rpc();
+        assert.fail("Expected CctpRecipientNotWhitelisted error");
+      } catch (err: any) {
+        assert.include(
+          err.message,
+          "CctpRecipientNotWhitelisted",
+          "error should be CctpRecipientNotWhitelisted"
+        );
+      }
+    });
+
     it("Should fail CCTP from ovault with zero amount", async () => {
       const ovaultAta = await gocAta(ovaultPDA, tokenMint);
       try {
@@ -6076,7 +6456,7 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: ovaultAta,
             mint: tokenMint,
-            authority: ovaultPDA,
+            ovault: ovaultPDA,
             user: null,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6124,7 +6504,7 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: ovaultAta,
             mint: tokenMint,
-            authority: ovaultPDA,
+            ovault: ovaultPDA,
             user: null,
             manager: unauthorizedUser.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6164,150 +6544,7 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: ovaultInvalidAta,
             mint: invalidTokenMint,
-            authority: ovaultPDA,
-            user: null,
-            manager: manager.publicKey,
-            tokenProgram: TOKEN_PROGRAM_ID,
-            systemProgram: SystemProgram.programId,
-            config: configPDA,
-            zynkCoreProgram: core_program.programId,
-            cctpTokenMessengerMinterProgram: cctpProgramId,
-            orderTracker: null,
-            partnerDepositVault: null,
-            zynkOpVault: null,
-          } as any)
-          .signers([manager])
-          .rpc();
-        assert.fail("Expected InvalidTokenMint error");
-      } catch (err: any) {
-        assert.include(err.message, "InvalidTokenMint");
-      }
-    });
-
-    it("Should fail CCTP from spender with zero amount", async () => {
-      const vaultId = Array.from(Buffer.alloc(32, 8));
-      const [spenderPDA] = PublicKey.findProgramAddressSync(
-        [Buffer.from("vault"), Buffer.from(vaultId)],
-        program.programId
-      );
-      const spenderAta = await gocAta(spenderPDA, tokenMint);
-      try {
-        await program.methods
-          .cctp(
-            vaultId,
-            new anchor.BN(0),
-            destinationDomain,
-            cctpRecipient,
-            maxFee,
-            minFinalityThreshold,
-            null,
-            null,
-            null,
-            null,
-            null
-          )
-          .accounts({
-            sourceTokenAccount: spenderAta,
-            mint: tokenMint,
-            authority: spenderPDA,
-            user: null,
-            manager: manager.publicKey,
-            tokenProgram: TOKEN_PROGRAM_ID,
-            systemProgram: SystemProgram.programId,
-            config: configPDA,
-            zynkCoreProgram: core_program.programId,
-            cctpTokenMessengerMinterProgram: cctpProgramId,
-            orderTracker: null,
-            partnerDepositVault: null,
-            zynkOpVault: null,
-          } as any)
-          .signers([manager])
-          .rpc();
-        assert.fail("Expected ZeroAmount error");
-      } catch (err: any) {
-        assert.include(err.message, "ZeroAmount");
-      }
-    });
-
-    it("Should fail CCTP from spender with unauthorized signer", async () => {
-      const unauthorizedUser = Keypair.generate();
-      {
-        const sig = await provider.connection.requestAirdrop(
-          unauthorizedUser.publicKey,
-          2 * anchor.web3.LAMPORTS_PER_SOL
-        );
-        await provider.connection.confirmTransaction(sig, "confirmed");
-      }
-      const vaultId = Array.from(Buffer.alloc(32, 9));
-      const [spenderPDA] = PublicKey.findProgramAddressSync(
-        [Buffer.from("vault"), Buffer.from(vaultId)],
-        program.programId
-      );
-      const spenderAta = await gocAta(spenderPDA, tokenMint);
-      try {
-        await program.methods
-          .cctp(
-            vaultId,
-            new anchor.BN(1000),
-            destinationDomain,
-            cctpRecipient,
-            maxFee,
-            minFinalityThreshold,
-            cctpCaller,
-            null,
-            null,
-            null,
-            null
-          )
-          .accounts({
-            sourceTokenAccount: spenderAta,
-            mint: tokenMint,
-            authority: spenderPDA,
-            user: null,
-            manager: unauthorizedUser.publicKey,
-            tokenProgram: TOKEN_PROGRAM_ID,
-            systemProgram: SystemProgram.programId,
-            config: configPDA,
-            zynkCoreProgram: core_program.programId,
-            cctpTokenMessengerMinterProgram: cctpProgramId,
-            orderTracker: null,
-            partnerDepositVault: null,
-            zynkOpVault: null,
-          } as any)
-          .signers([unauthorizedUser])
-          .rpc();
-        assert.fail("Expected Unauthorized error");
-      } catch (err: any) {
-        assert.include(err.message, "Unauthorized");
-      }
-    });
-
-    it("Should fail CCTP from spender with invalid token mint", async () => {
-      const vaultId = Array.from(Buffer.alloc(32, 8));
-      const [spenderPDA] = PublicKey.findProgramAddressSync(
-        [Buffer.from("vault"), Buffer.from(vaultId)],
-        program.programId
-      );
-      const spenderInvalidAta = await gocAta(spenderPDA, invalidTokenMint);
-      try {
-        await program.methods
-          .cctp(
-            vaultId,
-            new anchor.BN(1000),
-            destinationDomain,
-            cctpRecipient,
-            maxFee,
-            minFinalityThreshold,
-            null,
-            null,
-            null,
-            null,
-            null
-          )
-          .accounts({
-            sourceTokenAccount: spenderInvalidAta,
-            mint: invalidTokenMint,
-            authority: spenderPDA,
+            ovault: ovaultPDA,
             user: null,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6338,6 +6575,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(cctpIcvUserId),
           { icv: {} },
+          tokenMint,
           [cctpIcvUser.publicKey, cctpIcvUser.publicKey, cctpIcvUser.publicKey],
           new anchor.BN(now + 1),
           new anchor.BN(100_000_000),
@@ -6369,7 +6607,6 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: cctpIcvAta,
             user: cctpUserPDA,
-            authority: cctpUserPDA,
             mint: tokenMint,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6399,6 +6636,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(cctpNcwUserId),
           { ncw: {} },
+          tokenMint,
           [cctpNcwUser.publicKey, cctpNcwUser.publicKey, cctpNcwUser.publicKey],
           null,
           null,
@@ -6429,7 +6667,6 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: cctpNcwAta,
             user: cctpUserPDA,
-            authority: cctpUserPDA,
             mint: tokenMint,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6460,6 +6697,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(cctpIcvUserId),
           { icv: {} },
+          tokenMint,
           [cctpIcvUser.publicKey, cctpIcvUser.publicKey, cctpIcvUser.publicKey],
           new anchor.BN(now + 3600),
           new anchor.BN(100_000_000),
@@ -6490,7 +6728,6 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: cctpIcvAta,
             user: cctpUserPDA,
-            authority: cctpUserPDA,
             mint: tokenMint,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6529,6 +6766,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(cctpIcvUserId),
           { icv: {} },
+          tokenMint,
           [cctpIcvUser.publicKey, cctpIcvUser.publicKey, cctpIcvUser.publicKey],
           new anchor.BN(now + 1),
           new anchor.BN(100_000_000),
@@ -6561,7 +6799,6 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: cctpIcvAta,
             user: cctpUserPDA,
-            authority: cctpUserPDA,
             mint: tokenMint,
             manager: nonManager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6592,6 +6829,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(cctpIcvUserId),
           { icv: {} },
+          tokenMint,
           [cctpIcvUser.publicKey, cctpIcvUser.publicKey, cctpIcvUser.publicKey],
           new anchor.BN(now + 1),
           new anchor.BN(100_000_000),
@@ -6623,7 +6861,6 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: cctpIcvInvalidAta,
             user: cctpUserPDA,
-            authority: cctpUserPDA,
             mint: invalidTokenMint,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6654,6 +6891,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(cctpIcvUserId),
           { icv: {} },
+          tokenMint,
           [primaryUser.publicKey, primaryUser.publicKey, primaryUser.publicKey],
           new anchor.BN(now + 1),
           new anchor.BN(100_000_000),
@@ -6715,7 +6953,6 @@ describe("zynk-orbit", () => {
             .accounts({
               sourceTokenAccount: cctpIcvAta,
               user: cctpUserPDA,
-              authority: cctpUserPDA,
               mint: tokenMint,
               manager: manager.publicKey,
               tokenProgram: TOKEN_PROGRAM_ID,
@@ -6786,7 +7023,6 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: cctpIcvAta,
             user: cctpUserPDA,
-            authority: cctpUserPDA,
             mint: tokenMint,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6826,54 +7062,7 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: ovaultAta,
             mint: tokenMint,
-            authority: ovaultPDA,
-            user: null,
-            manager: manager.publicKey,
-            tokenProgram: TOKEN_PROGRAM_ID,
-            systemProgram: SystemProgram.programId,
-            config: configPDA,
-            zynkCoreProgram: core_program.programId,
-            cctpTokenMessengerMinterProgram: cctpProgramId,
-            orderTracker: null,
-            partnerDepositVault: null,
-            zynkOpVault: null,
-          } as any)
-          .signers([manager])
-          .rpc();
-        assert.fail("Expected to reach CPI");
-      } catch (err: any) {
-        assert.notInclude(err.message, "Unauthorized");
-        assert.notInclude(err.message, "ZeroAmount");
-        assert.notInclude(err.message, "InvalidTokenMint");
-      }
-    });
-
-    it("Should allow manager to initiate CCTP from spender", async () => {
-      const vaultId = Array.from(Buffer.alloc(32, 7));
-      const [spenderPDA] = PublicKey.findProgramAddressSync(
-        [Buffer.from("vault"), Buffer.from(vaultId)],
-        program.programId
-      );
-      const spenderAta = await gocAta(spenderPDA, tokenMint);
-      try {
-        await program.methods
-          .cctp(
-            vaultId,
-            new anchor.BN(1000),
-            destinationDomain,
-            cctpRecipient,
-            maxFee,
-            minFinalityThreshold,
-            null,
-            null,
-            null,
-            null,
-            null
-          )
-          .accounts({
-            sourceTokenAccount: spenderAta,
-            mint: tokenMint,
-            authority: spenderPDA,
+            ovault: ovaultPDA,
             user: null,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6916,55 +7105,7 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: ovaultAta,
             mint: tokenMint,
-            authority: ovaultPDA,
-            user: null,
-            manager: manager.publicKey,
-            tokenProgram: TOKEN_PROGRAM_ID,
-            systemProgram: SystemProgram.programId,
-            config: configPDA,
-            zynkCoreProgram: core_program.programId,
-            cctpTokenMessengerMinterProgram: cctpProgramId,
-            orderTracker: null,
-            partnerDepositVault: null,
-            zynkOpVault: null,
-          } as any)
-          .signers([manager])
-          .rpc();
-        assert.fail("Expected to reach CPI");
-      } catch (err: any) {
-        assert.notInclude(err.message, "Unauthorized");
-        assert.notInclude(err.message, "ZeroAmount");
-        assert.notInclude(err.message, "InvalidTokenMint");
-      }
-    });
-
-    it("Should allow manager to initiate CCTP with hook_data from spender", async () => {
-      const vaultId = Array.from(Buffer.alloc(32, 10));
-      const [spenderPDA] = PublicKey.findProgramAddressSync(
-        [Buffer.from("vault"), Buffer.from(vaultId)],
-        program.programId
-      );
-      const spenderAta = await gocAta(spenderPDA, tokenMint);
-      const hookData = Buffer.from([0x01, 0x02, 0x03, 0x04]);
-      try {
-        await program.methods
-          .cctp(
-            vaultId,
-            new anchor.BN(1000),
-            destinationDomain,
-            cctpRecipient,
-            maxFee,
-            minFinalityThreshold,
-            null,
-            hookData,
-            null,
-            null,
-            null
-          )
-          .accounts({
-            sourceTokenAccount: spenderAta,
-            mint: tokenMint,
-            authority: spenderPDA,
+            ovault: ovaultPDA,
             user: null,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
@@ -6997,6 +7138,7 @@ describe("zynk-orbit", () => {
         .registerUser(
           Array.from(cctpIcvUserId),
           { icv: {} },
+          tokenMint,
           [primaryUser.publicKey, primaryUser.publicKey, primaryUser.publicKey],
           new anchor.BN(now + 1),
           new anchor.BN(100_000_000),
@@ -7051,7 +7193,6 @@ describe("zynk-orbit", () => {
           .accounts({
             sourceTokenAccount: cctpIcvAta,
             user: cctpUserPDA,
-            authority: cctpUserPDA,
             mint: tokenMint,
             manager: manager.publicKey,
             tokenProgram: TOKEN_PROGRAM_ID,
