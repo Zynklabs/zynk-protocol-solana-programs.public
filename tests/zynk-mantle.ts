@@ -16,7 +16,7 @@ import { ZynkCore } from "../target/types/zynk_core";
 import { ZynkMantle } from "../target/types/zynk_mantle";
 
 const PARTNER_ID = "zp_700100";
-const suffix = "orders";
+const suffix = "";
 const derivedCorePartnerKey = (partner: string, partnerSuffix: string) =>
   Buffer.from(
     createHash("sha256")
@@ -235,6 +235,7 @@ describe("zynk-mantle", () => {
     const initial = await program.account.mvault.fetch(mvault);
 
     assert.deepEqual(initial.allowedSuffixes, [suffix]);
+    assert.equal(initial.allowedSuffixes[0], "");
     assert.equal(initial.state.length, 0);
 
     await mintTo(

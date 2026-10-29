@@ -32,10 +32,7 @@ pub fn validate_wallets(wallets: &[Pubkey]) -> Result<()> {
 
 pub fn validate_suffixes(suffixes: &[String]) -> Result<()> {
     for suffix in suffixes {
-        require!(
-            !suffix.is_empty() && suffix.len() <= MAX_SUFFIX_BYTES,
-            MantleError::InvalidSuffix
-        );
+        require!(suffix.len() <= MAX_SUFFIX_BYTES, MantleError::InvalidSuffix);
     }
     let mut sorted = suffixes.to_vec();
     sorted.sort_unstable();
