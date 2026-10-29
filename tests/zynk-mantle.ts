@@ -1,0 +1,573 @@
+import * as anchor from "@coral-xyz/anchor";
+import { Program } from "@coral-xyz/anchor";
+import { PublicKey, SystemProgram } from "@solana/web3.js";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  createMint,
+  getMint,
+  getOrCreateAssociatedTokenAccount,
+  mintTo,
+} from "@solana/spl-token";
+import { assert } from "chai";
+import { createHash } from "crypto";
+import { ADMIN_KEYPAIR, GUARDIAN_KEYPAIR } from "./addresses";
+import { ZynkCore } from "../target/types/zynk_core";
+import { ZynkMantle } from "../target/types/zynk_mantle";
+
+const PARTNER_ID = "zp_700100";
+const suffix = "orders";
+const derivedCorePartnerKey = (partner: string, partnerSuffix: string) =>
+  Buffer.from(
+    createHash("sha256")
+      .update(`${partner}${partnerSuffix}`)
+      .digest("hex")
+      .slice(0, 32)
+  );
+const writableAccounts = (accounts: PublicKey[]) =>
+  accounts.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true }));
+const readonlyAccount = (pubkey: PublicKey) => ({
+  pubkey,
+  isSigner: false,
+  isWritable: false,
+});
+
+describe("zynk-mantle", () => {
+  const provider = anchor.AnchorProvider.env();
+  anchor.setProvider(provider);
+  const core = anchor.workspace.ZynkCore as Program<ZynkCore>;
+  const program = anchor.workspace.ZynkMantle as Program<ZynkMantle>;
+  const manager = provider.wallet.payer;
+  const partner = anchor.web3.Keypair.generate();
+  const partner2 = anchor.web3.Keypair.generate();
+  const intruder = anchor.web3.Keypair.generate();
+  const [mvault] = PublicKey.findProgramAddressSync(
+    [Buffer.from("mvault")],
+    program.programId
+  );
+  const [config] = PublicKey.findProgramAddressSync(
+    [Buffer.from("config")],
+    core.programId
+  );
+  let approvedMint: PublicKey;
+  let unapprovedMint: PublicKey;
+  let mvaultApprovedAta: PublicKey;
+  let mvaultUnapprovedAta: PublicKey;
+  let partnerApprovedAta: PublicKey;
+  let partnerUnapprovedAta: PublicKey;
+  let corePdvAta: PublicKey;
+
+  const tokenAmount = async (account: PublicKey) =>
+    Number(
+      (await provider.connection.getTokenAccountBalance(account)).value.amount
+    );
+
+  const requestPda = (kind: "wallets" | "suffixes") =>
+    PublicKey.findProgramAddressSync(
+      [Buffer.from("request"), Buffer.from(kind)],
+      program.programId
+    )[0];
+
+  const createAta = async (mint: PublicKey, owner: PublicKey) =>
+    (
+      await getOrCreateAssociatedTokenAccount(
+        provider.connection,
+        manager,
+        mint,
+        owner,
+        true,
+        undefined,
+        undefined,
+        TOKEN_PROGRAM_ID,
+        ASSOCIATED_TOKEN_PROGRAM_ID
+      )
+    ).address;
+
+  const managerExecute = (
+    delta: number,
+    root: Buffer,
+    destination = mvaultApprovedAta
+  ) =>
+    program.methods
+      .execute({
+        manager: {
+          obligations: [
+            {
+              suffix,
+              delta: new anchor.BN(delta),
+              mint: approvedMint,
+            },
+          ],
+          merkleRoot: [...root],
+        },
+      } as any)
+      .accounts({
+        mvault,
+        config,
+        authority: manager.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        readonlyAccount(approvedMint),
+        ...writableAccounts([mvaultApprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([destination, corePdvAta]),
+      ])
+      .signers([manager])
+      .rpc();
+
+  const expectRefusal = async (
+    attempt: () => Promise<string>,
+    reason: RegExp
+  ) => {
+    let failure: any;
+    try {
+      await attempt();
+    } catch (error) {
+      failure = error;
+    }
+    assert.isDefined(failure, `Expected failure matching ${reason}`);
+    assert.match(String(failure.message), reason);
+  };
+
+  before(async () => {
+    for (const keypair of [
+      partner,
+      partner2,
+      intruder,
+      ADMIN_KEYPAIR,
+      GUARDIAN_KEYPAIR,
+    ]) {
+      const signature = await provider.connection.requestAirdrop(
+        keypair.publicKey,
+        2 * anchor.web3.LAMPORTS_PER_SOL
+      );
+      await provider.connection.confirmTransaction(signature, "confirmed");
+    }
+
+    let coreSettings: any = null;
+    try {
+      coreSettings = await core.account.config.fetch(config);
+    } catch (_) {}
+
+    if (!coreSettings) {
+      approvedMint = await createMint(
+        provider.connection,
+        manager,
+        manager.publicKey,
+        null,
+        6
+      );
+      await core.methods
+        .initialize(ADMIN_KEYPAIR.publicKey, GUARDIAN_KEYPAIR.publicKey, [
+          approvedMint,
+        ])
+        .accounts({ manager: manager.publicKey } as any)
+        .signers([manager])
+        .rpc();
+    } else {
+      const managerMint = await Promise.all(
+        coreSettings.whitelistedTokenMints.map(async (mint) => {
+          try {
+            const state = await getMint(provider.connection, mint);
+            return state.mintAuthority?.equals(manager.publicKey) ? mint : null;
+          } catch (_) {
+            return null;
+          }
+        })
+      );
+      const availableMint = managerMint.find((mint) => mint !== null);
+      if (!availableMint) {
+        throw new Error(
+          "Core needs a manager-minted allowed mint for the Mantle fixture"
+        );
+      }
+      approvedMint = availableMint;
+    }
+
+    unapprovedMint = await createMint(
+      provider.connection,
+      manager,
+      manager.publicKey,
+      null,
+      6
+    );
+    mvaultApprovedAta = await createAta(approvedMint, mvault);
+    mvaultUnapprovedAta = await createAta(unapprovedMint, mvault);
+    partnerApprovedAta = await createAta(approvedMint, partner.publicKey);
+    partnerUnapprovedAta = await createAta(unapprovedMint, partner.publicKey);
+
+    const corePartnerKey = derivedCorePartnerKey(PARTNER_ID, suffix);
+    const [corePdv] = PublicKey.findProgramAddressSync(
+      [Buffer.from("partner_deposit_vault"), corePartnerKey],
+      core.programId
+    );
+    corePdvAta = await createAta(approvedMint, corePdv);
+  });
+
+  it("initializes the mvault and records manager obligations", async () => {
+    await expectRefusal(
+      () =>
+        program.methods
+          .initialize([partner.publicKey], [suffix])
+          .accounts({
+            mvault,
+            config,
+            manager: intruder.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([intruder])
+          .rpc(),
+      /Unauthorized/
+    );
+
+    await program.methods
+      .initialize([partner.publicKey], [suffix])
+      .accounts({
+        mvault,
+        config,
+        manager: manager.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([manager])
+      .rpc();
+
+    const initial = await program.account.mvault.fetch(mvault);
+
+    assert.deepEqual(initial.allowedSuffixes, [suffix]);
+    assert.equal(initial.state.length, 0);
+
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      50_000
+    );
+    const root = createHash("sha256").update("orders-1").digest();
+    await managerExecute(100_000, root);
+
+    const updated = await program.account.mvault.fetch(mvault);
+    assert.equal(updated.state.length, 1);
+    assert.equal(updated.state[0].suffix, suffix);
+    assert.equal(updated.state[0].delta.toNumber(), 50_000);
+
+    assert.deepEqual(Buffer.from(updated.lastMerkleRoot), root);
+    assert.isAbove(updated.lastExecutedAt.toNumber(), 0);
+    assert.equal(await tokenAmount(corePdvAta), 50_000);
+  });
+
+  it("manager settles carried amounts and sends optional surplus", async () => {
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      100_000
+    );
+    await program.methods
+      .execute({
+        manager: {
+          obligations: [
+            { suffix, delta: new anchor.BN(0), mint: approvedMint },
+          ],
+          merkleRoot: [...createHash("sha256").update("orders-2").digest()],
+        },
+      } as any)
+      .accounts({
+        mvault,
+        config,
+        authority: manager.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        readonlyAccount(approvedMint),
+        ...writableAccounts([mvaultApprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([partnerApprovedAta, corePdvAta]),
+      ])
+      .signers([manager])
+      .rpc();
+
+    const updated = await program.account.mvault.fetch(mvault);
+    assert.equal(updated.state[0].delta.toNumber(), 0);
+    assert.equal(await tokenAmount(corePdvAta), 100_000);
+    assert.equal(await tokenAmount(partnerApprovedAta), 50_000);
+
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      25_000
+    );
+    await managerExecute(
+      0,
+      createHash("sha256").update("orders-without-recipient").digest()
+    );
+    assert.equal(await tokenAmount(mvaultApprovedAta), 25_000);
+  });
+
+  it("wallet execution reserves stored obligations and accepts a Core-unapproved mint", async () => {
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      40_000
+    );
+    await mintTo(
+      provider.connection,
+      manager,
+      unapprovedMint,
+      mvaultUnapprovedAta,
+      manager.publicKey,
+      30_000
+    );
+    const before = await program.account.mvault.fetch(mvault);
+
+    await program.methods
+      .execute({ wallet: { mints: [approvedMint, unapprovedMint] } } as any)
+      .accounts({
+        mvault,
+        config,
+        authority: partner.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        readonlyAccount(approvedMint),
+        ...writableAccounts([mvaultApprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([partnerApprovedAta]),
+        readonlyAccount(unapprovedMint),
+        ...writableAccounts([mvaultUnapprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([partnerUnapprovedAta]),
+      ])
+      .signers([partner])
+      .rpc();
+
+    const after = await program.account.mvault.fetch(mvault);
+    assert.equal(await tokenAmount(partnerApprovedAta), 115_000);
+    assert.equal(await tokenAmount(partnerUnapprovedAta), 30_000);
+    assert.equal(
+      after.lastExecutedAt.toString(),
+      before.lastExecutedAt.toString()
+    );
+    assert.deepEqual(
+      Buffer.from(after.lastMerkleRoot),
+      Buffer.from(before.lastMerkleRoot)
+    );
+    assert.deepEqual(after.state, before.state);
+  });
+
+  it("records obligations and the Merkle root with no mvault balance", async () => {
+    assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+    const pdvBalanceBefore = await tokenAmount(corePdvAta);
+    const root = createHash("sha256").update("orders-without-balance").digest();
+
+    await managerExecute(12_345, root);
+
+    const after = await program.account.mvault.fetch(mvault);
+    assert.equal(after.state.length, 1);
+    assert.equal(after.state[0].delta.toNumber(), 12_345);
+    assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+    assert.equal(await tokenAmount(corePdvAta), pdvBalanceBefore);
+    assert.deepEqual(Buffer.from(after.lastMerkleRoot), root);
+  });
+
+  it("requires opposite signer sets for requests and limits revocation to the Core admin", async () => {
+    const adminRequest = requestPda("suffixes");
+    await expectRefusal(
+      () =>
+        program.methods
+          .updateAllowedSuffixes([suffix, "fees"])
+          .accounts({
+            config,
+            mvault,
+            request: adminRequest,
+            authority: manager.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([manager])
+          .rpc(),
+      /Unauthorized/
+    );
+    await program.methods
+      .updateAllowedSuffixes([suffix, "fees"])
+      .accounts({
+        config,
+        mvault,
+        request: adminRequest,
+        authority: ADMIN_KEYPAIR.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+
+    await expectRefusal(
+      () =>
+        program.methods
+          .resolveRequest()
+          .accounts({
+            request: adminRequest,
+            mvault,
+            config,
+            authority: manager.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([manager])
+          .rpc(),
+      /Unauthorized/
+    );
+
+    await program.methods
+      .resolveRequest()
+      .accounts({
+        request: adminRequest,
+        mvault,
+        config,
+        authority: partner.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([partner])
+      .rpc();
+    assert.deepEqual(
+      (await program.account.mvault.fetch(mvault)).allowedSuffixes,
+      [suffix, "fees"]
+    );
+
+    const walletRequest = requestPda("wallets");
+    await program.methods
+      .updateWhitelistedWallets([partner.publicKey, partner2.publicKey])
+      .accounts({
+        config,
+        mvault,
+        request: walletRequest,
+        authority: partner.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([partner])
+      .rpc();
+    await program.methods
+      .resolveRequest()
+      .accounts({
+        request: walletRequest,
+        mvault,
+        config,
+        authority: ADMIN_KEYPAIR.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+
+    const revokeRequest = requestPda("suffixes");
+    await program.methods
+      .updateAllowedSuffixes([suffix])
+      .accounts({
+        config,
+        mvault,
+        request: revokeRequest,
+        authority: partner.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([partner])
+      .rpc();
+    await expectRefusal(
+      () =>
+        program.methods
+          .revokeRequest()
+          .accounts({
+            request: revokeRequest,
+            mvault,
+            config,
+            admin: manager.publicKey,
+          } as any)
+          .signers([manager])
+          .rpc(),
+      /Unauthorized/
+    );
+    await program.methods
+      .revokeRequest()
+      .accounts({
+        request: revokeRequest,
+        mvault,
+        config,
+        admin: ADMIN_KEYPAIR.publicKey,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+    assert.isNull(await provider.connection.getAccountInfo(revokeRequest));
+
+    const addManagerWalletRequest = requestPda("wallets");
+    await program.methods
+      .updateWhitelistedWallets([partner.publicKey, manager.publicKey])
+      .accounts({
+        config,
+        mvault,
+        request: addManagerWalletRequest,
+        authority: ADMIN_KEYPAIR.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+    await program.methods
+      .resolveRequest()
+      .accounts({
+        request: addManagerWalletRequest,
+        mvault,
+        config,
+        authority: partner.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([partner])
+      .rpc();
+
+    const removeExecutorRequest = requestPda("wallets");
+    await program.methods
+      .updateWhitelistedWallets([partner2.publicKey])
+      .accounts({
+        config,
+        mvault,
+        request: removeExecutorRequest,
+        authority: ADMIN_KEYPAIR.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+    await expectRefusal(
+      () =>
+        program.methods
+          .resolveRequest()
+          .accounts({
+            request: removeExecutorRequest,
+            mvault,
+            config,
+            authority: ADMIN_KEYPAIR.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([ADMIN_KEYPAIR])
+          .rpc(),
+      /Unauthorized/
+    );
+    await program.methods
+      .resolveRequest()
+      .accounts({
+        request: removeExecutorRequest,
+        mvault,
+        config,
+        authority: partner.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([partner])
+      .rpc();
+    assert.deepEqual(
+      (await program.account.mvault.fetch(mvault)).whitelistedWallets,
+      [partner2.publicKey]
+    );
+  });
+});

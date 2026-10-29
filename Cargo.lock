@@ -2907,6 +2907,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "zynk-mantle"
+version = "1.0.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "zynk-core",
+]
+
+[[package]]
 name = "zynk-orbit"
 version = "2.0.0"
 dependencies = [

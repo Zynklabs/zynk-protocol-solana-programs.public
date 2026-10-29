@@ -1,0 +1,46 @@
+# Zynk Mantle Mvault
+
+Each partner deployment owns one Mantle account at PDA seed `[b"mvault"]`. This Mvault account holds the program configuration and is also the authority for its token accounts. Initialization and manager-mode execution use the Zynk Core manager. Configuration requests use the Core admin and the configured partner-wallet set.
+
+## Mvault data
+
+The Mvault stores:
+
+- `whitelisted_wallets: Vec<Pubkey>`
+- `allowed_suffixes: Vec<String>`
+- `last_executed_at: i64`
+- `last_merkle_root: [u8; 32]`
+- `state: Vec<Obligation>`
+
+`PARTNER_ID` is a program constant in `src/constants.rs` and is not stored in the Mvault. The current value is `zp_700100`; set it to the partner's identifier for that program deployment.
+
+`state` lives directly in the Mvault and starts empty. Each `Obligation` records the unpaid amount for one suffix and mint. `delta` is the raw base-unit amount for its mint, not USD or a UI-scaled amount; for a six-decimal mint, 1.5 tokens is `1_500_000` base units. Zero-valued entries remain present after processing.
+
+## Requests
+
+`update_whitelisted_wallets` and `update_allowed_suffixes` create fixed request PDAs using `[b"request", b"wallets"]` and `[b"request", b"suffixes"]`, respectively. This allows one pending request of each type at a time; closing a resolved or revoked request makes that PDA reusable. Clients pass the PDA as an account, with no request identifier argument.
+
+Either the Core admin or a whitelisted wallet may create a request. Only the opposite signer set may call `resolve_request`: a wallet resolves an admin request, and the Core admin resolves a wallet request. Only the Core admin may call `revoke_request`. Both instructions take the request PDA as an account, and the program validates its seed based on the stored update type.
+
+## `execute`
+
+The instruction accepts one of two plans:
+
+- `Manager { obligations, merkle_root }`: only the Core manager may call. New obligations are added to existing outstanding state. For each suffix/mint pair, the Mvault pays the accumulated obligation to that suffix's Core PDV. The mint must be Core-whitelisted. If a mint's balance is insufficient, the available funds are allocated proportionally with deterministic remainder handling, and each pair's unpaid balance is stored. Optional surplus destinations are passed per mint; use that mint's Mvault token account as the destination marker to leave surplus in the Mvault. This branch updates the state, timestamp, Merkle root, and emits `Executed`.
+- `Wallet { mints }`: only a whitelisted wallet may call. It may use mints that are not Core-whitelisted. For each mint, the amount reserved is the sum of stored `delta` values for that mint; the wallet can withdraw the balance above that reserve to a token account owned by itself or another whitelisted wallet. This branch does not change state, timestamp, or Merkle root.
+
+### Supplying token accounts
+
+The mint list or obligations are instruction data, while the variable number of actual Solana accounts is supplied through Anchor's `remaining_accounts`. The fixed `execute` accounts are `mvault`, `config`, `authority`, and `system_program`.
+
+Manager-plan remaining accounts are ordered as four accounts per distinct mint (mint, Mvault token account, token program, optional surplus destination; pass the Mvault token account again to omit the destination), followed by one Core PDV token account per suffix/mint state entry. The PDV accounts follow the stored state order, with new pairs appended in the order they appear in `obligations`.
+
+Wallet-plan remaining accounts are four accounts per requested mint (mint, Mvault token account, token program, destination token account), in the same order as the `mints` input.
+
+Both the classic SPL Token program and Token-2022 are accepted. Manager execution is restricted to Core-whitelisted mints, and Core rejects transfer-fee mints. Wallet execution does not check Core's mint allowlist or Token-2022 extensions, so extension-dependent transfers may fail or deliver less than the requested amount.
+
+## Core PDV key derivation
+
+Mantle concatenates `PARTNER_ID` and the suffix (with no delimiter), hashes the UTF-8 bytes with SHA-256, formats the digest as lowercase hexadecimal, then copies the first 32 ASCII hex bytes as the derived partner key. This matches Orbit's `hashed` helper. Core derives the PDV PDA using its existing seeds `[b"partner_deposit_vault", derived_partner_key]`. The Core seed is intentionally unchanged. Off-chain order creation must use the same derived 32-byte key as its Core `partner_id`.
+
+Token accounts for each mint must be created off-chain with the Mvault PDA as owner; the Core PDV token accounts must use the derived Core PDV PDA as owner.

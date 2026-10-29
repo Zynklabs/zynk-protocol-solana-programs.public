@@ -1,0 +1,410 @@
+use anchor_lang::prelude::*;
+use anchor_lang::solana_program::program_error::ProgramError;
+
+use crate::*;
+
+struct WorkEntry {
+    suffix: String,
+    mint: Pubkey,
+    requested: u64,
+    obligation: u64,
+    transferred: u64,
+}
+
+struct MintAccounts<'info> {
+    mint: AccountInfo<'info>,
+    source: AccountInfo<'info>,
+    token_program: AccountInfo<'info>,
+    recipient: AccountInfo<'info>,
+    decimals: u8,
+    available: u64,
+}
+
+pub(crate) fn execute<'info>(
+    ctx: Context<'_, '_, '_, 'info, Execute<'info>>,
+    plan: ExecutePlan,
+) -> Result<()> {
+    match plan {
+        ExecutePlan::Manager {
+            obligations,
+            merkle_root,
+        } => execute_as_manager(ctx, obligations, merkle_root),
+        ExecutePlan::Wallet { mints } => execute_as_wallet(ctx, mints),
+    }
+}
+
+fn execute_as_manager<'info>(
+    ctx: Context<'_, '_, '_, 'info, Execute<'info>>,
+    obligations: Vec<Obligation>,
+    merkle_root: [u8; 32],
+) -> Result<()> {
+    require_keys_eq!(
+        ctx.accounts.authority.key(),
+        ctx.accounts.config.manager,
+        zynk_core::CoreError::Unauthorized
+    );
+
+    let mvault = &ctx.accounts.mvault;
+    let mut work: Vec<WorkEntry> = mvault
+        .state
+        .iter()
+        .map(|entry| WorkEntry {
+            suffix: entry.suffix.clone(),
+            mint: entry.mint,
+            requested: 0,
+            obligation: entry.delta,
+            transferred: 0,
+        })
+        .collect();
+
+    let mut seen_obligations: Vec<(String, Pubkey)> = Vec::new();
+    for obligation in obligations {
+        require!(
+            mvault.allowed_suffixes.contains(&obligation.suffix),
+            MantleError::SuffixNotAllowed
+        );
+        require!(
+            !seen_obligations
+                .iter()
+                .any(|(suffix, mint)| suffix == &obligation.suffix && *mint == obligation.mint),
+            MantleError::DuplicateEntry
+        );
+        seen_obligations.push((obligation.suffix.clone(), obligation.mint));
+        let existing = work
+            .iter()
+            .position(|entry| entry.suffix == obligation.suffix && entry.mint == obligation.mint);
+        if let Some(index) = existing {
+            work[index].requested = obligation.delta;
+            work[index].obligation = work[index]
+                .obligation
+                .checked_add(obligation.delta)
+                .ok_or(MantleError::ArithmeticOverflow)?;
+        } else {
+            work.push(WorkEntry {
+                suffix: obligation.suffix,
+                mint: obligation.mint,
+                requested: obligation.delta,
+                obligation: obligation.delta,
+                transferred: 0,
+            });
+        }
+    }
+
+    let mut mint_keys = Vec::new();
+    for entry in &work {
+        if !mint_keys.contains(&entry.mint) {
+            mint_keys.push(entry.mint);
+        }
+    }
+    for mint in &mint_keys {
+        require!(
+            ctx.accounts.config.whitelisted_token_mints.contains(mint),
+            zynk_core::CoreError::InvalidTokenMint
+        );
+    }
+
+    let expected_accounts = mint_keys
+        .len()
+        .checked_mul(4)
+        .and_then(|value| value.checked_add(work.len()))
+        .ok_or(MantleError::ArithmeticOverflow)?;
+    require!(
+        ctx.remaining_accounts.len() == expected_accounts,
+        MantleError::InvalidRemainingAccounts
+    );
+
+    let mut mint_accounts = Vec::with_capacity(mint_keys.len());
+    for (index, mint_key) in mint_keys.iter().enumerate() {
+        let base = index * 4;
+        let mint_info = ctx.remaining_accounts[base].clone();
+        let source_info = ctx.remaining_accounts[base + 1].clone();
+        let token_program = ctx.remaining_accounts[base + 2].clone();
+        let recipient_info = ctx.remaining_accounts[base + 3].clone();
+        require_keys_eq!(*mint_info.key, *mint_key, MantleError::InvalidTokenAccount);
+
+        let mint = read_mint(&mint_info, &token_program)?;
+        let source = read_token_account(&source_info, &token_program)?;
+        require_keys_eq!(
+            source.owner,
+            ctx.accounts.mvault.key(),
+            MantleError::InvalidTokenAccount
+        );
+        require_keys_eq!(source.mint, *mint_key, MantleError::InvalidTokenAccount);
+
+        if recipient_info.key != source_info.key {
+            let recipient = read_token_account(&recipient_info, &token_program)?;
+            require_keys_eq!(recipient.mint, *mint_key, MantleError::InvalidTokenAccount);
+            require!(
+                ctx.accounts
+                    .mvault
+                    .whitelisted_wallets
+                    .contains(&recipient.owner),
+                MantleError::InvalidSurplusRecipient
+            );
+        }
+
+        mint_accounts.push(MintAccounts {
+            mint: mint_info,
+            source: source_info,
+            token_program,
+            recipient: recipient_info,
+            decimals: mint.decimals,
+            available: source.amount,
+        });
+    }
+
+    let destinations_start = mint_keys.len() * 4;
+    let mut destination_accounts = Vec::with_capacity(work.len());
+    for (index, entry) in work.iter().enumerate() {
+        let mint_index = mint_keys
+            .iter()
+            .position(|mint| *mint == entry.mint)
+            .ok_or(MantleError::InvalidRemainingAccounts)?;
+        let mint_group = &mint_accounts[mint_index];
+        let destination = ctx.remaining_accounts[destinations_start + index].clone();
+        let token_account = read_token_account(&destination, &mint_group.token_program)?;
+        require_keys_eq!(
+            token_account.mint,
+            entry.mint,
+            MantleError::InvalidTokenAccount
+        );
+        require_keys_eq!(
+            token_account.owner,
+            core_pdv_address(PARTNER_ID, &entry.suffix),
+            MantleError::InvalidTokenAccount
+        );
+        destination_accounts.push(destination);
+    }
+
+    for (mint_index, mint_key) in mint_keys.iter().enumerate() {
+        let entry_indexes: Vec<usize> = work
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| (entry.mint == *mint_key).then_some(index))
+            .collect();
+        let total_obligation = entry_indexes.iter().try_fold(0u64, |sum, index| {
+            sum.checked_add(work[*index].obligation)
+                .ok_or(MantleError::ArithmeticOverflow)
+        })?;
+        let available = mint_accounts[mint_index].available;
+        if available >= total_obligation {
+            for index in &entry_indexes {
+                work[*index].transferred = work[*index].obligation;
+            }
+        } else if total_obligation > 0 {
+            allocate_proportionally(&mut work, &entry_indexes, available, total_obligation)?;
+        }
+    }
+
+    let bump = ctx.bumps.mvault;
+    let signer_seeds: &[&[u8]] = &[MVAULT_SEED, &[bump]];
+    let signer = &[&signer_seeds[..]];
+    for (index, entry) in work.iter().enumerate() {
+        if entry.transferred == 0 {
+            continue;
+        }
+        let mint_index = mint_keys
+            .iter()
+            .position(|mint| *mint == entry.mint)
+            .ok_or(MantleError::InvalidRemainingAccounts)?;
+        let accounts = &mint_accounts[mint_index];
+        transfer_with_mvault_signer(
+            &accounts.token_program,
+            &accounts.source,
+            &destination_accounts[index],
+            &accounts.mint,
+            &ctx.accounts.mvault.to_account_info(),
+            accounts.decimals,
+            entry.transferred,
+            signer,
+        )?;
+    }
+
+    for (index, mint_key) in mint_keys.iter().enumerate() {
+        let accounts = &mint_accounts[index];
+        let total_transferred = work
+            .iter()
+            .filter(|entry| entry.mint == *mint_key)
+            .try_fold(0u64, |sum, entry| {
+                sum.checked_add(entry.transferred)
+                    .ok_or(MantleError::ArithmeticOverflow)
+            })?;
+        let surplus = accounts
+            .available
+            .checked_sub(total_transferred)
+            .ok_or(MantleError::ArithmeticOverflow)?;
+        if surplus > 0 && accounts.recipient.key != accounts.source.key {
+            transfer_with_mvault_signer(
+                &accounts.token_program,
+                &accounts.source,
+                &accounts.recipient,
+                &accounts.mint,
+                &ctx.accounts.mvault.to_account_info(),
+                accounts.decimals,
+                surplus,
+                signer,
+            )?;
+        }
+    }
+
+    let timestamp = Clock::get()?.unix_timestamp;
+    let settlements: Vec<SettledAmount> = work
+        .iter()
+        .map(|entry| SettledAmount {
+            suffix: entry.suffix.clone(),
+            mint: entry.mint,
+            requested: entry.requested,
+            transferred: entry.transferred,
+            remaining: entry.obligation - entry.transferred,
+        })
+        .collect();
+
+    let mvault = &mut ctx.accounts.mvault;
+    mvault.state = work
+        .into_iter()
+        .map(|entry| Obligation {
+            suffix: entry.suffix,
+            delta: entry.obligation - entry.transferred,
+            mint: entry.mint,
+        })
+        .collect();
+    mvault.last_executed_at = timestamp;
+    mvault.last_merkle_root = merkle_root;
+
+    emit!(Executed {
+        partner_id: PARTNER_ID.to_string(),
+        merkle_root,
+        settlements,
+        timestamp,
+    });
+    Ok(())
+}
+
+fn allocate_proportionally(
+    work: &mut [WorkEntry],
+    entry_indexes: &[usize],
+    available: u64,
+    total_obligation: u64,
+) -> Result<()> {
+    let mut distributed = 0u64;
+    let mut remainders = Vec::with_capacity(entry_indexes.len());
+    for index in entry_indexes {
+        let obligation = work[*index].obligation;
+        let product = u128::from(available)
+            .checked_mul(u128::from(obligation))
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+        let denominator = u128::from(total_obligation);
+        let amount =
+            u64::try_from(product / denominator).map_err(|_| ProgramError::ArithmeticOverflow)?;
+        let remainder = product % denominator;
+        work[*index].transferred = amount;
+        distributed = distributed
+            .checked_add(amount)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+        remainders.push((*index, remainder));
+    }
+
+    let extra = available
+        .checked_sub(distributed)
+        .ok_or(MantleError::ArithmeticOverflow)?;
+    remainders.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    let extra_count = usize::try_from(extra).map_err(|_| MantleError::ArithmeticOverflow)?;
+    require!(
+        extra_count <= remainders.len(),
+        MantleError::ArithmeticOverflow
+    );
+    for (index, _) in remainders.into_iter().take(extra_count) {
+        work[index].transferred = work[index]
+            .transferred
+            .checked_add(1)
+            .ok_or(MantleError::ArithmeticOverflow)?;
+    }
+    Ok(())
+}
+
+fn execute_as_wallet<'info>(
+    ctx: Context<'_, '_, '_, 'info, Execute<'info>>,
+    mints: Vec<Pubkey>,
+) -> Result<()> {
+    let authority = ctx.accounts.authority.key();
+    require!(
+        ctx.accounts.mvault.whitelisted_wallets.contains(&authority),
+        zynk_core::CoreError::Unauthorized
+    );
+    for (index, mint) in mints.iter().enumerate() {
+        require!(!mints[..index].contains(mint), MantleError::DuplicateMint);
+    }
+    require!(
+        ctx.remaining_accounts.len() == mints.len() * 4,
+        MantleError::InvalidRemainingAccounts
+    );
+
+    let bump = ctx.bumps.mvault;
+    let signer_seeds: &[&[u8]] = &[MVAULT_SEED, &[bump]];
+    let signer = &[&signer_seeds[..]];
+
+    for (index, mint_key) in mints.iter().enumerate() {
+        let base = index * 4;
+        let mint_info = ctx.remaining_accounts[base].clone();
+        let source_info = ctx.remaining_accounts[base + 1].clone();
+        let token_program = ctx.remaining_accounts[base + 2].clone();
+        let recipient_info = ctx.remaining_accounts[base + 3].clone();
+        require_keys_eq!(*mint_info.key, *mint_key, MantleError::InvalidTokenAccount);
+
+        let mint = read_mint(&mint_info, &token_program)?;
+        let source = read_token_account(&source_info, &token_program)?;
+        let recipient = read_token_account(&recipient_info, &token_program)?;
+        require_keys_eq!(
+            source.owner,
+            ctx.accounts.mvault.key(),
+            MantleError::InvalidTokenAccount
+        );
+        require_keys_eq!(source.mint, *mint_key, MantleError::InvalidTokenAccount);
+        require_keys_eq!(recipient.mint, *mint_key, MantleError::InvalidTokenAccount);
+        require!(
+            recipient.owner == authority
+                || ctx
+                    .accounts
+                    .mvault
+                    .whitelisted_wallets
+                    .contains(&recipient.owner),
+            MantleError::InvalidSurplusRecipient
+        );
+        require!(
+            source_info.key != recipient_info.key,
+            MantleError::InvalidTokenAccount
+        );
+
+        let reserved = ctx
+            .accounts
+            .mvault
+            .state
+            .iter()
+            .filter(|entry| entry.mint == *mint_key)
+            .try_fold(0u64, |sum, entry| {
+                sum.checked_add(entry.delta)
+                    .ok_or(MantleError::ArithmeticOverflow)
+            })?;
+        let amount = source.amount.saturating_sub(reserved);
+        if amount > 0 {
+            transfer_with_mvault_signer(
+                &token_program,
+                &source_info,
+                &recipient_info,
+                &mint_info,
+                &ctx.accounts.mvault.to_account_info(),
+                mint.decimals,
+                amount,
+                signer,
+            )?;
+        }
+        emit!(WalletFundsWithdrawn {
+            partner_id: PARTNER_ID.to_string(),
+            mint: *mint_key,
+            amount,
+            authority,
+            recipient: recipient.owner,
+        });
+    }
+    Ok(())
+}

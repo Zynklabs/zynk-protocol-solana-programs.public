@@ -1,0 +1,60 @@
+//! Zynk Mantle manages one partner mvault, its allowed destinations, and the
+//! pending amount state for each suffix and mint.
+use anchor_lang::prelude::*;
+
+mod constants;
+mod contexts;
+mod error;
+mod instructions;
+mod state;
+mod utils;
+
+pub use constants::*;
+pub use contexts::*;
+pub use error::*;
+pub use state::*;
+pub use utils::*;
+
+declare_id!("DJNXQqtT7yPCc3CoU4frBiecCxwdM7Yzw1K5HQSZof6m");
+
+#[program]
+pub mod zynk_mantle {
+    use super::*;
+
+    pub fn initialize(
+        ctx: Context<Initialize>,
+        whitelisted_wallets: Vec<Pubkey>,
+        allowed_suffixes: Vec<String>,
+    ) -> Result<()> {
+        instructions::initialize::initialize(ctx, whitelisted_wallets, allowed_suffixes)
+    }
+
+    pub fn update_whitelisted_wallets(
+        ctx: Context<RequestWalletUpdate>,
+        wallets: Vec<Pubkey>,
+    ) -> Result<()> {
+        instructions::requests::update_whitelisted_wallets(ctx, wallets)
+    }
+
+    pub fn update_allowed_suffixes(
+        ctx: Context<RequestSuffixUpdate>,
+        suffixes: Vec<String>,
+    ) -> Result<()> {
+        instructions::requests::update_allowed_suffixes(ctx, suffixes)
+    }
+
+    pub fn resolve_request(ctx: Context<ResolveRequest>) -> Result<()> {
+        instructions::requests::resolve_request(ctx)
+    }
+
+    pub fn revoke_request(ctx: Context<RevokeRequest>) -> Result<()> {
+        instructions::requests::revoke_request(ctx)
+    }
+
+    pub fn execute<'info>(
+        ctx: Context<'_, '_, '_, 'info, Execute<'info>>,
+        plan: ExecutePlan,
+    ) -> Result<()> {
+        instructions::execute::execute(ctx, plan)
+    }
+}

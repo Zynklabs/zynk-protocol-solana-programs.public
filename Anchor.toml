@@ -5,10 +5,14 @@ skip-lint = false
 [programs.localnet]
 zynk_core = "ZYNKctWoaYeAdN9szq1joeu6rRPf7LK72pUurkcBpBY"
 zynk_orbit = "ZYNKopsYjG6gaGqdwz8HLAgvCAEFwCET56kRQKkjxfc"
+# Placeholder; each partner deployment gets its own program id.
+zynk_mantle = "DJNXQqtT7yPCc3CoU4frBiecCxwdM7Yzw1K5HQSZof6m"
 
 [programs.devnet]
 zynk_core = "ZynkcJyxiBTs9ePTQzHh7ckDDnwrLjuNVUbisF6hC7K"
 zynk_orbit = "Zynko1Dup7Cv2quEqLRuCs9Ds8vwELrWZk4eTLFXVCL"
+# Placeholder; each partner deployment gets its own program id.
+zynk_mantle = "DJNXQqtT7yPCc3CoU4frBiecCxwdM7Yzw1K5HQSZof6m"
 
 [registry]
 url = "https://api.apr.dev"
