@@ -26,8 +26,10 @@ Either the Core admin or a whitelisted wallet may create a request. Only the opp
 
 The instruction accepts one of two plans:
 
-- `Manager { obligations, merkle_root }`: only the Core manager may call. New obligations are added to existing outstanding state. For each suffix/mint pair, the Mvault pays the accumulated obligation to that suffix's Core PDV. The mint must be Core-whitelisted. If a mint's balance is insufficient, the available funds are allocated proportionally with deterministic remainder handling, and each pair's unpaid balance is stored. Optional surplus destinations are passed per mint; use that mint's Mvault token account as the destination marker to leave surplus in the Mvault. This branch updates the state, timestamp, Merkle root, and emits `Executed`.
+- `Manager { obligations, merkle_root }`: only the Core manager may call. Submitted obligations replace the stored deltas for matching suffix/mint pairs: pass the full current outstanding amount, not an increment. An explicit zero clears that pair's obligation; omitted pairs retain their stored obligations and are still processed. For each suffix/mint pair, the Mvault pays the effective obligation to that suffix's Core PDV. The mint must be Core-whitelisted. If a mint's balance is insufficient, the available funds are allocated proportionally with deterministic remainder handling, and each pair's unpaid balance is stored. Optional surplus destinations are passed per mint; use that mint's Mvault token account as the destination marker to leave surplus in the Mvault. This branch updates the state, timestamp, Merkle root, and emits `Executed`.
 - `Wallet { mints }`: only a whitelisted wallet may call. It may use mints that are not Core-whitelisted. For each mint, the amount reserved is the sum of stored `delta` values for that mint; the wallet can withdraw the balance above that reserve to a token account owned by itself or another whitelisted wallet. This branch does not change state, timestamp, or Merkle root.
+
+`Executed.settlements` reports each pair's effective `obligation` before transfers, the amount `transferred`, and the `remaining` unpaid amount. This includes carried obligations for pairs omitted from the input.
 
 ### Supplying token accounts
 

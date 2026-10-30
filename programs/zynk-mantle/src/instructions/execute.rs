@@ -6,7 +6,6 @@ use crate::*;
 struct WorkEntry {
     suffix: String,
     mint: Pubkey,
-    requested: u64,
     obligation: u64,
     transferred: u64,
 }
@@ -51,7 +50,6 @@ fn execute_as_manager<'info>(
         .map(|entry| WorkEntry {
             suffix: entry.suffix.clone(),
             mint: entry.mint,
-            requested: 0,
             obligation: entry.delta,
             transferred: 0,
         })
@@ -74,16 +72,11 @@ fn execute_as_manager<'info>(
             .iter()
             .position(|entry| entry.suffix == obligation.suffix && entry.mint == obligation.mint);
         if let Some(index) = existing {
-            work[index].requested = obligation.delta;
-            work[index].obligation = work[index]
-                .obligation
-                .checked_add(obligation.delta)
-                .ok_or(MantleError::ArithmeticOverflow)?;
+            work[index].obligation = obligation.delta;
         } else {
             work.push(WorkEntry {
                 suffix: obligation.suffix,
                 mint: obligation.mint,
-                requested: obligation.delta,
                 obligation: obligation.delta,
                 transferred: 0,
             });
@@ -253,7 +246,7 @@ fn execute_as_manager<'info>(
         .map(|entry| SettledAmount {
             suffix: entry.suffix.clone(),
             mint: entry.mint,
-            requested: entry.requested,
+            obligation: entry.obligation,
             transferred: entry.transferred,
             remaining: entry.obligation - entry.transferred,
         })

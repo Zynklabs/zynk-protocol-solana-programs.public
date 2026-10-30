@@ -259,7 +259,7 @@ describe("zynk-mantle", () => {
     assert.equal(await tokenAmount(corePdvAta), 50_000);
   });
 
-  it("manager settles carried amounts and sends optional surplus", async () => {
+  it("manager replaces carried amounts and sends optional surplus", async () => {
     await mintTo(
       provider.connection,
       manager,
@@ -272,7 +272,7 @@ describe("zynk-mantle", () => {
       .execute({
         manager: {
           obligations: [
-            { suffix, delta: new anchor.BN(0), mint: approvedMint },
+            { suffix, delta: new anchor.BN(50_000), mint: approvedMint },
           ],
           merkleRoot: [...createHash("sha256").update("orders-2").digest()],
         },
@@ -379,6 +379,63 @@ describe("zynk-mantle", () => {
     assert.equal(await tokenAmount(mvaultApprovedAta), 0);
     assert.equal(await tokenAmount(corePdvAta), pdvBalanceBefore);
     assert.deepEqual(Buffer.from(after.lastMerkleRoot), root);
+  });
+
+  it("emits effective obligations for entries omitted from the manager input", async () => {
+    const { events } = await program.methods
+      .execute({
+        manager: {
+          obligations: [],
+          merkleRoot: [
+            ...createHash("sha256").update("carried-obligation").digest(),
+          ],
+        },
+      } as any)
+      .accounts({
+        mvault,
+        config,
+        authority: manager.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        readonlyAccount(approvedMint),
+        ...writableAccounts([mvaultApprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([mvaultApprovedAta, corePdvAta]),
+      ])
+      .signers([manager])
+      .simulate();
+
+    const executed = events.find((event) => event.name === "executed");
+    assert.isDefined(executed);
+    const settlements = (executed!.data as any).settlements;
+    assert.lengthOf(settlements, 1);
+    assert.equal(settlements[0].suffix, suffix);
+    assert.isTrue(settlements[0].mint.equals(approvedMint));
+    assert.equal(settlements[0].obligation.toNumber(), 12_345);
+    assert.equal(settlements[0].transferred.toNumber(), 0);
+    assert.equal(settlements[0].remaining.toNumber(), 12_345);
+    assert.notProperty(settlements[0], "requested");
+  });
+
+  it("manager replaces stored obligations and can explicitly clear them", async () => {
+    const before = await program.account.mvault.fetch(mvault);
+    assert.equal(before.state[0].delta.toNumber(), 12_345);
+    const pdvBalanceBefore = await tokenAmount(corePdvAta);
+
+    for (const [index, delta] of [7_000, 20_000, 20_000, 0].entries()) {
+      const root = createHash("sha256")
+        .update(`replacement-${index}-${delta}`)
+        .digest();
+      await managerExecute(delta, root);
+
+      const after = await program.account.mvault.fetch(mvault);
+      assert.equal(after.state.length, 1);
+      assert.equal(after.state[0].delta.toNumber(), delta);
+      assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+      assert.equal(await tokenAmount(corePdvAta), pdvBalanceBefore);
+      assert.deepEqual(Buffer.from(after.lastMerkleRoot), root);
+    }
   });
 
   it("requires opposite signer sets for requests and limits revocation to the Core admin", async () => {

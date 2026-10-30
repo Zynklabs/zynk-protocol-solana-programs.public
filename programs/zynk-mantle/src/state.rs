@@ -29,6 +29,7 @@ impl MvaultUpdate {
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq)]
 pub enum ExecutePlan {
     Manager {
+        /// Outstanding amounts replacing stored deltas for the submitted suffix/mint pairs.
         obligations: Vec<Obligation>,
         merkle_root: [u8; 32],
     },
@@ -135,7 +136,8 @@ impl Request {
 pub struct SettledAmount {
     pub suffix: String,
     pub mint: Pubkey,
-    pub requested: u64,
+    /// Effective outstanding amount before transfers.
+    pub obligation: u64,
     pub transferred: u64,
     pub remaining: u64,
 }
