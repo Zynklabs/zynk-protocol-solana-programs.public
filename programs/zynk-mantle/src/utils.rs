@@ -73,7 +73,7 @@ pub fn core_pdv_address(partner_id: &str, suffix: &str) -> Pubkey {
 pub fn validate_token_program(program: &AccountInfo) -> Result<()> {
     require!(
         *program.key == anchor_spl::token::ID || *program.key == anchor_spl::token_2022::ID,
-        MantleError::InvalidTokenAccount
+        zynk_core::CoreError::InvalidAccount
     );
     Ok(())
 }
@@ -83,11 +83,11 @@ pub fn read_mint(info: &AccountInfo, token_program: &AccountInfo) -> Result<Mint
     require_keys_eq!(
         *info.owner,
         *token_program.key,
-        MantleError::InvalidTokenAccount
+        zynk_core::CoreError::InvalidAccount
     );
     let data = info.try_borrow_data()?;
     Mint::try_deserialize_unchecked(&mut &data[..])
-        .map_err(|_| error!(MantleError::InvalidTokenAccount))
+        .map_err(|_| error!(zynk_core::CoreError::InvalidAccount))
 }
 
 pub fn read_token_account(info: &AccountInfo, token_program: &AccountInfo) -> Result<TokenAccount> {
@@ -95,11 +95,11 @@ pub fn read_token_account(info: &AccountInfo, token_program: &AccountInfo) -> Re
     require_keys_eq!(
         *info.owner,
         *token_program.key,
-        MantleError::InvalidTokenAccount
+        zynk_core::CoreError::InvalidAccount
     );
     let data = info.try_borrow_data()?;
     TokenAccount::try_deserialize_unchecked(&mut &data[..])
-        .map_err(|_| error!(MantleError::InvalidTokenAccount))
+        .map_err(|_| error!(zynk_core::CoreError::InvalidAccount))
 }
 
 pub fn transfer_with_mvault_signer<'info>(

@@ -4,7 +4,7 @@ use zynk_core::program::ZynkCore;
 use crate::*;
 
 #[derive(Accounts)]
-#[instruction(whitelisted_wallets: Vec<Pubkey>, allowed_suffixes: Vec<String>)]
+#[instruction(whitelisted_wallets: Vec<Pubkey>, allowed_suffixes: Vec<String>, timelock_duration: i64)]
 pub struct Initialize<'info> {
     #[account(
         init,
@@ -26,6 +26,46 @@ pub struct Initialize<'info> {
     pub manager: Signer<'info>,
 
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct Schedule<'info> {
+    #[account(
+        init_if_needed,
+        payer = authority,
+        space = Timelock::SPACE,
+        seeds = [TIMELOCK_SEED],
+        bump
+    )]
+    pub timelock: Account<'info, Timelock>,
+
+    #[account(seeds = [MVAULT_SEED], bump)]
+    pub mvault: Account<'info, Mvault>,
+
+    #[account(mut)]
+    pub authority: Signer<'info>,
+
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct RevokeTimelock<'info> {
+    #[account(
+        mut,
+        seeds = [TIMELOCK_SEED],
+        bump,
+        close = authority
+    )]
+    pub timelock: Account<'info, Timelock>,
+
+    #[account(seeds = [MVAULT_SEED], bump)]
+    pub mvault: Account<'info, Mvault>,
+
+    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
+    pub config: Account<'info, zynk_core::Config>,
+
+    #[account(mut)]
+    pub authority: Signer<'info>,
 }
 
 #[derive(Accounts)]

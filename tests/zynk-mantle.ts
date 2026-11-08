@@ -16,6 +16,7 @@ import { ZynkCore } from "../target/types/zynk_core";
 import { ZynkMantle } from "../target/types/zynk_mantle";
 
 const PARTNER_ID = "zp_700100";
+const PARTNER_EXECUTION_TIMELOCK_SECONDS = 2;
 const suffix = "";
 const derivedCorePartnerKey = (partner: string, partnerSuffix: string) =>
   Buffer.from(
@@ -67,6 +68,45 @@ describe("zynk-mantle", () => {
       [Buffer.from("request"), Buffer.from(kind)],
       program.programId
     )[0];
+  const [timelockPda] = PublicKey.findProgramAddressSync(
+    [Buffer.from("timelock")],
+    program.programId
+  );
+  const requestTimelock = (caller = partner) =>
+    program.methods
+      .requestTimelock()
+      .accounts({
+        timelock: timelockPda,
+        mvault,
+        authority: caller.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([caller])
+      .rpc();
+
+  const revokeTimelock = (caller = partner) =>
+    program.methods
+      .revokeTimelock()
+      .accounts({
+        timelock: timelockPda,
+        mvault,
+        config,
+        authority: caller.publicKey,
+      } as any)
+      .signers([caller])
+      .rpc();
+
+  const revoke = (caller = partner) =>
+    program.methods
+      .revokeTimelock()
+      .accounts({
+        timelock: timelockPda,
+        mvault,
+        config,
+        authority: caller.publicKey,
+      } as any)
+      .signers([caller])
+      .rpc();
 
   const createAta = async (mint: PublicKey, owner: PublicKey) =>
     (
@@ -114,6 +154,26 @@ describe("zynk-mantle", () => {
         ...writableAccounts([destination, corePdvAta]),
       ])
       .signers([manager])
+      .rpc();
+
+  const partnerExecute = (
+    mints: PublicKey[],
+    tokenAccounts: any[],
+    includeTimelock = false
+  ) =>
+    program.methods
+      .execute({ wallet: { mints } } as any)
+      .accounts({
+        mvault,
+        config,
+        authority: partner.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        ...(includeTimelock ? writableAccounts([timelockPda]) : []),
+        ...tokenAccounts,
+      ])
+      .signers([partner])
       .rpc();
 
   const expectRefusal = async (
@@ -209,7 +269,11 @@ describe("zynk-mantle", () => {
     await expectRefusal(
       () =>
         program.methods
-          .initialize([partner.publicKey], [suffix])
+          .initialize(
+            [partner.publicKey],
+            [suffix],
+            new anchor.BN(PARTNER_EXECUTION_TIMELOCK_SECONDS)
+          )
           .accounts({
             mvault,
             config,
@@ -221,8 +285,27 @@ describe("zynk-mantle", () => {
       /Unauthorized/
     );
 
+    await expectRefusal(
+      () =>
+        program.methods
+          .initialize([partner.publicKey], [suffix], new anchor.BN(-1))
+          .accounts({
+            mvault,
+            config,
+            manager: manager.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([manager])
+          .rpc(),
+      /InvalidTimelockDuration/
+    );
+
     await program.methods
-      .initialize([partner.publicKey], [suffix])
+      .initialize(
+        [partner.publicKey],
+        [suffix],
+        new anchor.BN(PARTNER_EXECUTION_TIMELOCK_SECONDS)
+      )
       .accounts({
         mvault,
         config,
@@ -237,6 +320,10 @@ describe("zynk-mantle", () => {
     assert.deepEqual(initial.allowedSuffixes, [suffix]);
     assert.equal(initial.allowedSuffixes[0], "");
     assert.equal(initial.state.length, 0);
+    assert.equal(
+      initial.timelockDuration.toNumber(),
+      PARTNER_EXECUTION_TIMELOCK_SECONDS
+    );
 
     await mintTo(
       provider.connection,
@@ -312,7 +399,7 @@ describe("zynk-mantle", () => {
     assert.equal(await tokenAmount(mvaultApprovedAta), 25_000);
   });
 
-  it("wallet execution reserves stored obligations and accepts a Core-unapproved mint", async () => {
+  it("timelocks partner execution for Core-whitelisted mints and bypasses it otherwise", async () => {
     await mintTo(
       provider.connection,
       manager,
@@ -330,31 +417,86 @@ describe("zynk-mantle", () => {
       30_000
     );
     const before = await program.account.mvault.fetch(mvault);
+    const approvedAccounts = [
+      readonlyAccount(approvedMint),
+      ...writableAccounts([mvaultApprovedAta]),
+      readonlyAccount(TOKEN_PROGRAM_ID),
+      ...writableAccounts([partnerApprovedAta]),
+    ];
+    const unapprovedAccounts = [
+      readonlyAccount(unapprovedMint),
+      ...writableAccounts([mvaultUnapprovedAta]),
+      readonlyAccount(TOKEN_PROGRAM_ID),
+      ...writableAccounts([partnerUnapprovedAta]),
+    ];
 
-    await program.methods
-      .execute({ wallet: { mints: [approvedMint, unapprovedMint] } } as any)
-      .accounts({
-        mvault,
-        config,
-        authority: partner.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .remainingAccounts([
-        readonlyAccount(approvedMint),
-        ...writableAccounts([mvaultApprovedAta]),
-        readonlyAccount(TOKEN_PROGRAM_ID),
-        ...writableAccounts([partnerApprovedAta]),
-        readonlyAccount(unapprovedMint),
-        ...writableAccounts([mvaultUnapprovedAta]),
-        readonlyAccount(TOKEN_PROGRAM_ID),
-        ...writableAccounts([partnerUnapprovedAta]),
-      ])
-      .signers([partner])
-      .rpc();
+    // Attempting execution with whitelisted mint before scheduling timelock must fail.
+    await expectRefusal(
+      () => partnerExecute([approvedMint], approvedAccounts, true),
+      /TimelockNotScheduled/
+    );
+
+    // Non-whitelisted wallet cannot request timelock.
+    await expectRefusal(() => requestTimelock(intruder), /Unauthorized/);
+
+    // Partner reserves timelock.
+    await requestTimelock(partner);
+    const scheduled = await program.account.timelock.fetch(timelockPda);
+    assert.isAbove(scheduled.eta.toNumber(), 0);
+    assert.isTrue(scheduled.authority.equals(partner.publicKey));
+
+    // Unauthorized caller cannot revoke timelock.
+    await expectRefusal(() => revokeTimelock(intruder), /Unauthorized/);
+
+    // Manager can revoke timelock.
+    await revokeTimelock(manager);
+    assert.isNull(await program.account.timelock.fetchNullable(timelockPda));
+
+    // Revoking when unscheduled must fail.
+    await expectRefusal(
+      () => revokeTimelock(manager),
+      /AccountNotInitialized|InvalidAccount/
+    );
+
+    // Partner reserves timelock again.
+    await requestTimelock(partner);
+
+    // Partner can revoke timelock.
+    await revoke(partner);
+    assert.isNull(await program.account.timelock.fetchNullable(timelockPda));
+
+    // Partner requests timelock for execution.
+    await requestTimelock(partner);
+
+    // Attempting to execute before timelock elapses must fail.
+    await expectRefusal(
+      () => partnerExecute([approvedMint], approvedAccounts, true),
+      /ActionUnderReview/
+    );
+
+    // Wait for timelock to elapse.
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+
+    // Partner executes withdrawal for whitelisted mint.
+    await partnerExecute([approvedMint], approvedAccounts, true);
+    assert.equal(await tokenAmount(partnerApprovedAta), 115_000);
+    assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+
+    // Timelock PDA must be closed after execution.
+    assert.isNull(await program.account.timelock.fetchNullable(timelockPda));
+
+    // Subsequent execution with whitelisted mint without a new schedule must fail.
+    await expectRefusal(
+      () => partnerExecute([approvedMint], approvedAccounts, true),
+      /TimelockNotScheduled/
+    );
+
+    // Core-unapproved mint requires no timelock schedule or waiting period.
+    await partnerExecute([unapprovedMint], unapprovedAccounts, false);
+    assert.equal(await tokenAmount(partnerUnapprovedAta), 30_000);
+    assert.equal(await tokenAmount(mvaultUnapprovedAta), 0);
 
     const after = await program.account.mvault.fetch(mvault);
-    assert.equal(await tokenAmount(partnerApprovedAta), 115_000);
-    assert.equal(await tokenAmount(partnerUnapprovedAta), 30_000);
     assert.equal(
       after.lastExecutedAt.toString(),
       before.lastExecutedAt.toString()

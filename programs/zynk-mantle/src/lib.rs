@@ -25,8 +25,22 @@ pub mod zynk_mantle {
         ctx: Context<Initialize>,
         whitelisted_wallets: Vec<Pubkey>,
         allowed_suffixes: Vec<String>,
+        timelock_duration: i64,
     ) -> Result<()> {
-        instructions::initialize::initialize(ctx, whitelisted_wallets, allowed_suffixes)
+        instructions::initialize::initialize(
+            ctx,
+            whitelisted_wallets,
+            allowed_suffixes,
+            timelock_duration,
+        )
+    }
+
+    pub fn request_timelock(ctx: Context<Schedule>) -> Result<()> {
+        instructions::timelock::schedule(ctx)
+    }
+
+    pub fn revoke_timelock(ctx: Context<RevokeTimelock>) -> Result<()> {
+        instructions::timelock::revoke(ctx)
     }
 
     pub fn update_whitelisted_wallets(

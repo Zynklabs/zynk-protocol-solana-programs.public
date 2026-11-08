@@ -42,6 +42,8 @@ pub enum ExecutePlan {
 pub struct Mvault {
     pub whitelisted_wallets: Vec<Pubkey>,
     pub allowed_suffixes: Vec<String>,
+    /// Delay in seconds before a partner can execute against Core-whitelisted mints.
+    pub timelock_duration: i64,
     pub last_executed_at: i64,
     pub last_merkle_root: [u8; 32],
     pub state: Vec<Obligation>,
@@ -60,8 +62,9 @@ impl Mvault {
                 .iter()
                 .map(|suffix| 4 + suffix.len())
                 .sum::<usize>()
-            + 8
-            + 32
+            + 8 // timelock_duration
+            + 8 // last_executed_at
+            + 32 // last_merkle_root
             + 4
             + state
                 .iter()
@@ -111,6 +114,18 @@ impl Mvault {
 }
 
 #[account]
+pub struct Timelock {
+    /// Earliest Unix timestamp at which the partner may execute against whitelisted mints.
+    pub eta: i64,
+    /// Partner wallet that scheduled the timelock.
+    pub authority: Pubkey,
+}
+
+impl Timelock {
+    pub const SPACE: usize = 8 + 8 + 32;
+}
+
+#[account]
 pub struct Request {
     pub requested_by_admin: bool,
     pub update: MvaultUpdate,
@@ -148,6 +163,17 @@ pub struct Executed {
     pub merkle_root: [u8; 32],
     pub settlements: Vec<SettledAmount>,
     pub timestamp: i64,
+}
+
+#[event]
+pub struct TimelockScheduled {
+    pub eta: i64,
+    pub authority: Pubkey,
+}
+
+#[event]
+pub struct TimelockRevoked {
+    pub authority: Pubkey,
 }
 
 #[event]

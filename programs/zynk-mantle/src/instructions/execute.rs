@@ -28,7 +28,7 @@ pub(crate) fn execute<'info>(
             obligations,
             merkle_root,
         } => execute_as_manager(ctx, obligations, merkle_root),
-        ExecutePlan::Wallet { mints } => execute_as_wallet(ctx, mints),
+        ExecutePlan::Wallet { mints } => execute_as_partner(ctx, mints),
     }
 }
 
@@ -100,7 +100,7 @@ fn execute_as_manager<'info>(
         .len()
         .checked_mul(4)
         .and_then(|value| value.checked_add(work.len()))
-        .ok_or(MantleError::ArithmeticOverflow)?;
+        .ok_or(ProgramError::ArithmeticOverflow)?;
     require!(
         ctx.remaining_accounts.len() == expected_accounts,
         MantleError::InvalidRemainingAccounts
@@ -113,20 +113,20 @@ fn execute_as_manager<'info>(
         let source_info = ctx.remaining_accounts[base + 1].clone();
         let token_program = ctx.remaining_accounts[base + 2].clone();
         let recipient_info = ctx.remaining_accounts[base + 3].clone();
-        require_keys_eq!(*mint_info.key, *mint_key, MantleError::InvalidTokenAccount);
+        require_keys_eq!(*mint_info.key, *mint_key, zynk_core::CoreError::InvalidAccount);
 
         let mint = read_mint(&mint_info, &token_program)?;
         let source = read_token_account(&source_info, &token_program)?;
         require_keys_eq!(
             source.owner,
             ctx.accounts.mvault.key(),
-            MantleError::InvalidTokenAccount
+            zynk_core::CoreError::InvalidAccount
         );
-        require_keys_eq!(source.mint, *mint_key, MantleError::InvalidTokenAccount);
+        require_keys_eq!(source.mint, *mint_key, zynk_core::CoreError::InvalidAccount);
 
         if recipient_info.key != source_info.key {
             let recipient = read_token_account(&recipient_info, &token_program)?;
-            require_keys_eq!(recipient.mint, *mint_key, MantleError::InvalidTokenAccount);
+            require_keys_eq!(recipient.mint, *mint_key, zynk_core::CoreError::InvalidAccount);
             require!(
                 ctx.accounts
                     .mvault
@@ -159,12 +159,12 @@ fn execute_as_manager<'info>(
         require_keys_eq!(
             token_account.mint,
             entry.mint,
-            MantleError::InvalidTokenAccount
+            zynk_core::CoreError::InvalidAccount
         );
         require_keys_eq!(
             token_account.owner,
             core_pdv_address(PARTNER_ID, &entry.suffix),
-            MantleError::InvalidTokenAccount
+            zynk_core::CoreError::InvalidAccount
         );
         destination_accounts.push(destination);
     }
@@ -177,7 +177,7 @@ fn execute_as_manager<'info>(
             .collect();
         let total_obligation = entry_indexes.iter().try_fold(0u64, |sum, index| {
             sum.checked_add(work[*index].obligation)
-                .ok_or(MantleError::ArithmeticOverflow)
+                .ok_or(ProgramError::ArithmeticOverflow)
         })?;
         let available = mint_accounts[mint_index].available;
         if available >= total_obligation {
@@ -220,12 +220,12 @@ fn execute_as_manager<'info>(
             .filter(|entry| entry.mint == *mint_key)
             .try_fold(0u64, |sum, entry| {
                 sum.checked_add(entry.transferred)
-                    .ok_or(MantleError::ArithmeticOverflow)
+                    .ok_or(ProgramError::ArithmeticOverflow)
             })?;
         let surplus = accounts
             .available
             .checked_sub(total_transferred)
-            .ok_or(MantleError::ArithmeticOverflow)?;
+            .ok_or(ProgramError::ArithmeticOverflow)?;
         if surplus > 0 && accounts.recipient.key != accounts.source.key {
             transfer_with_mvault_signer(
                 &accounts.token_program,
@@ -299,23 +299,23 @@ fn allocate_proportionally(
 
     let extra = available
         .checked_sub(distributed)
-        .ok_or(MantleError::ArithmeticOverflow)?;
+        .ok_or(ProgramError::ArithmeticOverflow)?;
     remainders.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
-    let extra_count = usize::try_from(extra).map_err(|_| MantleError::ArithmeticOverflow)?;
+    let extra_count = usize::try_from(extra).map_err(|_| ProgramError::ArithmeticOverflow)?;
     require!(
         extra_count <= remainders.len(),
-        MantleError::ArithmeticOverflow
+        MantleError::InvalidRemainingAccounts
     );
     for (index, _) in remainders.into_iter().take(extra_count) {
         work[index].transferred = work[index]
             .transferred
             .checked_add(1)
-            .ok_or(MantleError::ArithmeticOverflow)?;
+            .ok_or(ProgramError::ArithmeticOverflow)?;
     }
     Ok(())
 }
 
-fn execute_as_wallet<'info>(
+fn execute_as_partner<'info>(
     ctx: Context<'_, '_, '_, 'info, Execute<'info>>,
     mints: Vec<Pubkey>,
 ) -> Result<()> {
@@ -327,8 +327,54 @@ fn execute_as_wallet<'info>(
     for (index, mint) in mints.iter().enumerate() {
         require!(!mints[..index].contains(mint), MantleError::DuplicateMint);
     }
+
+    let has_whitelisted_mint = mints.iter().any(|mint| {
+        ctx.accounts
+            .config
+            .whitelisted_token_mints
+            .contains(mint)
+    });
+
+    let (token_accounts, timelock_info) = if has_whitelisted_mint {
+        let timelock_account = ctx
+            .remaining_accounts
+            .first()
+            .ok_or(MantleError::InvalidRemainingAccounts)?;
+
+        let (expected_timelock, _) = Pubkey::find_program_address(
+            &[TIMELOCK_SEED],
+            ctx.program_id,
+        );
+        require_keys_eq!(
+            *timelock_account.key,
+            expected_timelock,
+            zynk_core::CoreError::InvalidAccount
+        );
+        require_keys_eq!(
+            *timelock_account.owner,
+            *ctx.program_id,
+            MantleError::TimelockNotScheduled
+        );
+
+        let timelock = {
+            let data = timelock_account.try_borrow_data()?;
+            let mut slice = &data[..];
+            Timelock::try_deserialize(&mut slice)?
+        };
+
+        let current_time = Clock::get()?.unix_timestamp;
+        require!(
+            current_time >= timelock.eta,
+            zynk_core::CoreError::ActionUnderReview
+        );
+
+        (&ctx.remaining_accounts[1..], Some(timelock_account))
+    } else {
+        (ctx.remaining_accounts, None)
+    };
+
     require!(
-        ctx.remaining_accounts.len() == mints.len() * 4,
+        token_accounts.len() == mints.len() * 4,
         MantleError::InvalidRemainingAccounts
     );
 
@@ -338,11 +384,11 @@ fn execute_as_wallet<'info>(
 
     for (index, mint_key) in mints.iter().enumerate() {
         let base = index * 4;
-        let mint_info = ctx.remaining_accounts[base].clone();
-        let source_info = ctx.remaining_accounts[base + 1].clone();
-        let token_program = ctx.remaining_accounts[base + 2].clone();
-        let recipient_info = ctx.remaining_accounts[base + 3].clone();
-        require_keys_eq!(*mint_info.key, *mint_key, MantleError::InvalidTokenAccount);
+        let mint_info = token_accounts[base].clone();
+        let source_info = token_accounts[base + 1].clone();
+        let token_program = token_accounts[base + 2].clone();
+        let recipient_info = token_accounts[base + 3].clone();
+        require_keys_eq!(*mint_info.key, *mint_key, zynk_core::CoreError::InvalidAccount);
 
         let mint = read_mint(&mint_info, &token_program)?;
         let source = read_token_account(&source_info, &token_program)?;
@@ -350,10 +396,10 @@ fn execute_as_wallet<'info>(
         require_keys_eq!(
             source.owner,
             ctx.accounts.mvault.key(),
-            MantleError::InvalidTokenAccount
+            zynk_core::CoreError::InvalidAccount
         );
-        require_keys_eq!(source.mint, *mint_key, MantleError::InvalidTokenAccount);
-        require_keys_eq!(recipient.mint, *mint_key, MantleError::InvalidTokenAccount);
+        require_keys_eq!(source.mint, *mint_key, zynk_core::CoreError::InvalidAccount);
+        require_keys_eq!(recipient.mint, *mint_key, zynk_core::CoreError::InvalidAccount);
         require!(
             recipient.owner == authority
                 || ctx
@@ -365,7 +411,7 @@ fn execute_as_wallet<'info>(
         );
         require!(
             source_info.key != recipient_info.key,
-            MantleError::InvalidTokenAccount
+            zynk_core::CoreError::InvalidAccount
         );
 
         let reserved = ctx
@@ -376,7 +422,7 @@ fn execute_as_wallet<'info>(
             .filter(|entry| entry.mint == *mint_key)
             .try_fold(0u64, |sum, entry| {
                 sum.checked_add(entry.delta)
-                    .ok_or(MantleError::ArithmeticOverflow)
+                    .ok_or(ProgramError::ArithmeticOverflow)
             })?;
         let amount = source.amount.saturating_sub(reserved);
         if amount > 0 {
@@ -398,6 +444,10 @@ fn execute_as_wallet<'info>(
             authority,
             recipient: recipient.owner,
         });
+    }
+
+    if let Some(timelock_acc) = timelock_info {
+        zynk_core::close_account(timelock_acc, &ctx.accounts.authority)?;
     }
     Ok(())
 }

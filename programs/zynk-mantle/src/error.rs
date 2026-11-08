@@ -11,22 +11,18 @@ pub enum MantleError {
     #[msg("Suffix list must not contain duplicates")]
     DuplicateSuffix,
 
-    #[msg("Invalid request payload")]
-    InvalidRequest,
     #[msg("Suffix is not allowed")]
     SuffixNotAllowed,
     #[msg("Duplicate suffix and mint entry")]
     DuplicateEntry,
     #[msg("Duplicate mint")]
     DuplicateMint,
+    #[msg("Partner execution timelock duration must not be negative")]
+    InvalidTimelockDuration,
     #[msg("Incorrect number or ordering of remaining accounts")]
     InvalidRemainingAccounts,
-    #[msg("Token account or mint does not match the requested flow")]
-    InvalidTokenAccount,
     #[msg("Surplus recipient is not a whitelisted wallet")]
     InvalidSurplusRecipient,
-    #[msg("Arithmetic overflow")]
-    ArithmeticOverflow,
-    #[msg("No wallet is available to receive funds")]
-    NoRecipient,
+    #[msg("No timelock has been scheduled")]
+    TimelockNotScheduled,
 }
