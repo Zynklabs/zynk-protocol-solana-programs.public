@@ -729,6 +729,29 @@ describe("zynk-mantle", () => {
     }
   });
 
+  it("rejects a repeated manager Merkle root", async () => {
+    const root = createHash("sha256")
+      .update("repeated-manager-merkle-root")
+      .digest();
+    await managerExecute(7_500, root);
+
+    await expectRefusal(() => managerExecute(0, root), /DuplicateMerkleRoot/);
+
+    const afterRejectedExecution = await program.account.mvault.fetch(mvault);
+    assert.lengthOf(afterRejectedExecution.state, 1);
+    assert.equal(afterRejectedExecution.state[0].delta.toNumber(), 7_500);
+    assert.deepEqual(Buffer.from(afterRejectedExecution.lastMerkleRoot), root);
+
+    const clearingRoot = createHash("sha256")
+      .update("clear-after-repeated-root-rejection")
+      .digest();
+    await managerExecute(0, clearingRoot);
+
+    const afterClear = await program.account.mvault.fetch(mvault);
+    assert.lengthOf(afterClear.state, 0);
+    assert.deepEqual(Buffer.from(afterClear.lastMerkleRoot), clearingRoot);
+  });
+
   it("lets the manager clear stored obligations for delisted suffixes", async () => {
     const suffixRequest = requestPda("suffixes");
     const requestSuffixUpdate = async (suffixes: string[]) => {

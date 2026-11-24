@@ -27,4 +27,6 @@ pub enum MantleError {
     TimelockNotScheduled,
     #[msg("Request contents do not match the expected hash")]
     RequestHashMismatch,
+    #[msg("Merkle root must differ from the previous manager execution")]
+    DuplicateMerkleRoot,
 }

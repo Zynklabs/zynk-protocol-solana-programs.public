@@ -42,6 +42,10 @@ fn execute_as_manager<'info>(
         ctx.accounts.config.manager,
         zynk_core::CoreError::Unauthorized
     );
+    require!(
+        merkle_root != ctx.accounts.mvault.last_merkle_root,
+        MantleError::DuplicateMerkleRoot
+    );
 
     let (timelock_account, remaining_accounts) = ctx
         .remaining_accounts
