@@ -46,7 +46,21 @@ pub(crate) fn update_allowed_suffixes(
     Ok(())
 }
 
-pub(crate) fn resolve_request(ctx: Context<ResolveRequest>) -> Result<()> {
+pub(crate) fn resolve_request(
+    ctx: Context<ResolveRequest>,
+    expected_request_hash: [u8; 32],
+) -> Result<()> {
+    let actual_request_hash = {
+        let request_info = ctx.accounts.request.to_account_info();
+        let request_data = request_info.try_borrow_data()?;
+        anchor_lang::solana_program::hash::hashv(&[REQUEST_HASH_DOMAIN, &request_data[..]])
+            .to_bytes()
+    };
+    require!(
+        actual_request_hash == expected_request_hash,
+        MantleError::RequestHashMismatch
+    );
+
     let authority = ctx.accounts.authority.key();
     let is_admin = authority == ctx.accounts.config.admin;
     let is_wallet = ctx.accounts.mvault.whitelisted_wallets.contains(&authority);

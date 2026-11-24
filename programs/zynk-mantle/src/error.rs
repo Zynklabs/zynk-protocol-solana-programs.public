@@ -25,4 +25,6 @@ pub enum MantleError {
     InvalidSurplusRecipient,
     #[msg("No timelock has been scheduled")]
     TimelockNotScheduled,
+    #[msg("Request contents do not match the expected hash")]
+    RequestHashMismatch,
 }

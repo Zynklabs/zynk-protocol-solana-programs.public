@@ -18,9 +18,9 @@ The Mvault stores:
 
 ## Requests
 
-`update_whitelisted_wallets` and `update_allowed_suffixes` create fixed request PDAs using `[b"request", b"wallets"]` and `[b"request", b"suffixes"]`, respectively. This allows one pending request of each type at a time; closing a resolved or revoked request makes that PDA reusable. Clients pass the PDA as an account, with no request identifier argument.
+`update_whitelisted_wallets` and `update_allowed_suffixes` create fixed request PDAs using `[b"request", b"wallets"]` and `[b"request", b"suffixes"]`, respectively. This allows one pending request of each type at a time; closing a resolved or revoked request makes that PDA reusable.
 
-Either the Core admin or a whitelisted wallet may create a request. Only the opposite signer set may call `resolve_request`: a wallet resolves an admin request, and the Core admin resolves a wallet request. Only the Core admin may call `revoke_request`. Both instructions take the request PDA as an account, and the program validates its seed based on the stored update type.
+Either the Core admin or a whitelisted wallet may create a request. Only the opposite signer set may call `resolve_request`: a wallet resolves an admin request, and the Core admin resolves a wallet request. Only the Core admin may call `revoke_request`. Resolution takes the request PDA and a 32-byte expected content hash, computed as `SHA-256(b"zynk-mantle-request-v1" || raw_request_account_data)`. The account data commits to both who requested the change and the proposed update, so replacing a request at the same PDA invalidates a previously computed approval hash.
 
 ## `execute`
 

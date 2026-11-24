@@ -74,6 +74,32 @@ describe("zynk-mantle", () => {
       [Buffer.from("request"), Buffer.from(kind)],
       program.programId
     )[0];
+  const requestContentHash = async (request: PublicKey) => {
+    const accountInfo = await provider.connection.getAccountInfo(request);
+    assert.isNotNull(accountInfo);
+    return createHash("sha256")
+      .update("zynk-mantle-request-v1")
+      .update(accountInfo!.data)
+      .digest();
+  };
+  const resolveRequest = async (
+    request: PublicKey,
+    resolver: anchor.web3.Keypair = partner,
+    expectedHash?: Buffer
+  ) => {
+    const requestHash = expectedHash ?? (await requestContentHash(request));
+    return program.methods
+      .resolveRequest([...requestHash])
+      .accounts({
+        request,
+        mvault,
+        config,
+        authority: resolver.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([resolver])
+      .rpc();
+  };
   const [timelockPda] = PublicKey.findProgramAddressSync(
     [Buffer.from("timelock")],
     program.programId
@@ -717,17 +743,7 @@ describe("zynk-mantle", () => {
         } as any)
         .signers([ADMIN_KEYPAIR])
         .rpc();
-      await program.methods
-        .resolveRequest()
-        .accounts({
-          request: suffixRequest,
-          mvault,
-          config,
-          authority: partner.publicKey,
-          systemProgram: SystemProgram.programId,
-        } as any)
-        .signers([partner])
-        .rpc();
+      await resolveRequest(suffixRequest);
     };
     const executeObligation = (
       targetSuffix: string,
@@ -797,17 +813,7 @@ describe("zynk-mantle", () => {
         } as any)
         .signers([ADMIN_KEYPAIR])
         .rpc();
-      await program.methods
-        .resolveRequest()
-        .accounts({
-          request: suffixRequest,
-          mvault,
-          config,
-          authority: partner.publicKey,
-          systemProgram: SystemProgram.programId,
-        } as any)
-        .signers([partner])
-        .rpc();
+      await resolveRequest(suffixRequest);
     };
 
     await setAllowedSuffixes(pairSuffixes);
@@ -1474,6 +1480,74 @@ describe("zynk-mantle", () => {
       .rpc();
   });
 
+  it("rejects approval when a request is replaced at the same PDA", async () => {
+    const walletRequest = requestPda("wallets");
+    const walletsBefore = (await program.account.mvault.fetch(mvault))
+      .whitelistedWallets;
+
+    await program.methods
+      .updateWhitelistedWallets([partner.publicKey, partner2.publicKey])
+      .accounts({
+        config,
+        mvault,
+        request: walletRequest,
+        authority: ADMIN_KEYPAIR.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+    const reviewedHash = await requestContentHash(walletRequest);
+
+    const revokeInstruction = await program.methods
+      .revokeRequest()
+      .accounts({
+        request: walletRequest,
+        mvault,
+        config,
+        admin: ADMIN_KEYPAIR.publicKey,
+      } as any)
+      .instruction();
+    const replacementInstruction = await program.methods
+      .updateWhitelistedWallets([partner.publicKey, manager.publicKey])
+      .accounts({
+        config,
+        mvault,
+        request: walletRequest,
+        authority: ADMIN_KEYPAIR.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .instruction();
+    await provider.sendAndConfirm(
+      new anchor.web3.Transaction().add(
+        revokeInstruction,
+        replacementInstruction
+      ),
+      [ADMIN_KEYPAIR]
+    );
+
+    assert.notDeepEqual(await requestContentHash(walletRequest), reviewedHash);
+    await expectRefusal(
+      () => resolveRequest(walletRequest, partner, reviewedHash),
+      /RequestHashMismatch/
+    );
+    assert.deepEqual(
+      (await program.account.mvault.fetch(mvault)).whitelistedWallets,
+      walletsBefore
+    );
+
+    await program.methods
+      .revokeRequest()
+      .accounts({
+        request: walletRequest,
+        mvault,
+        config,
+        admin: ADMIN_KEYPAIR.publicKey,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+    assert.isNull(await provider.connection.getAccountInfo(walletRequest));
+  });
+
   it("requires opposite signer sets for requests and limits revocation to the Core admin", async () => {
     const adminRequest = requestPda("suffixes");
     await expectRefusal(
@@ -1504,32 +1578,11 @@ describe("zynk-mantle", () => {
       .rpc();
 
     await expectRefusal(
-      () =>
-        program.methods
-          .resolveRequest()
-          .accounts({
-            request: adminRequest,
-            mvault,
-            config,
-            authority: manager.publicKey,
-            systemProgram: SystemProgram.programId,
-          } as any)
-          .signers([manager])
-          .rpc(),
+      () => resolveRequest(adminRequest, manager),
       /Unauthorized/
     );
 
-    await program.methods
-      .resolveRequest()
-      .accounts({
-        request: adminRequest,
-        mvault,
-        config,
-        authority: partner.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([partner])
-      .rpc();
+    await resolveRequest(adminRequest);
     assert.deepEqual(
       (await program.account.mvault.fetch(mvault)).allowedSuffixes,
       [suffix, "fees"]
@@ -1547,17 +1600,7 @@ describe("zynk-mantle", () => {
       } as any)
       .signers([partner])
       .rpc();
-    await program.methods
-      .resolveRequest()
-      .accounts({
-        request: walletRequest,
-        mvault,
-        config,
-        authority: ADMIN_KEYPAIR.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([ADMIN_KEYPAIR])
-      .rpc();
+    await resolveRequest(walletRequest, ADMIN_KEYPAIR);
 
     const revokeRequest = requestPda("suffixes");
     await program.methods
@@ -1609,17 +1652,7 @@ describe("zynk-mantle", () => {
       } as any)
       .signers([ADMIN_KEYPAIR])
       .rpc();
-    await program.methods
-      .resolveRequest()
-      .accounts({
-        request: addManagerWalletRequest,
-        mvault,
-        config,
-        authority: partner.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([partner])
-      .rpc();
+    await resolveRequest(addManagerWalletRequest);
 
     const removeExecutorRequest = requestPda("wallets");
     await program.methods
@@ -1634,31 +1667,10 @@ describe("zynk-mantle", () => {
       .signers([ADMIN_KEYPAIR])
       .rpc();
     await expectRefusal(
-      () =>
-        program.methods
-          .resolveRequest()
-          .accounts({
-            request: removeExecutorRequest,
-            mvault,
-            config,
-            authority: ADMIN_KEYPAIR.publicKey,
-            systemProgram: SystemProgram.programId,
-          } as any)
-          .signers([ADMIN_KEYPAIR])
-          .rpc(),
+      () => resolveRequest(removeExecutorRequest, ADMIN_KEYPAIR),
       /Unauthorized/
     );
-    await program.methods
-      .resolveRequest()
-      .accounts({
-        request: removeExecutorRequest,
-        mvault,
-        config,
-        authority: partner.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([partner])
-      .rpc();
+    await resolveRequest(removeExecutorRequest);
     assert.deepEqual(
       (await program.account.mvault.fetch(mvault)).whitelistedWallets,
       [partner2.publicKey]

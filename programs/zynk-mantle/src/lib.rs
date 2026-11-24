@@ -57,8 +57,13 @@ pub mod zynk_mantle {
         instructions::requests::update_allowed_suffixes(ctx, suffixes)
     }
 
-    pub fn resolve_request(ctx: Context<ResolveRequest>) -> Result<()> {
-        instructions::requests::resolve_request(ctx)
+    /// Resolves a request only when `expected_request_hash` matches its current serialized contents.
+    /// The hash is SHA-256 of `REQUEST_HASH_DOMAIN` followed by the raw request account data.
+    pub fn resolve_request(
+        ctx: Context<ResolveRequest>,
+        expected_request_hash: [u8; 32],
+    ) -> Result<()> {
+        instructions::requests::resolve_request(ctx, expected_request_hash)
     }
 
     pub fn revoke_request(ctx: Context<RevokeRequest>) -> Result<()> {
