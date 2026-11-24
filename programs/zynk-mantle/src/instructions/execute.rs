@@ -102,9 +102,17 @@ fn execute_as_manager<'info>(
         let existing = work
             .iter()
             .position(|entry| entry.suffix == obligation.suffix && entry.mint == obligation.mint);
+        let mint_is_whitelisted = ctx
+            .accounts
+            .config
+            .whitelisted_token_mints
+            .contains(&obligation.mint);
         if let Some(index) = existing {
-            work[index].obligation = obligation.delta;
+            if mint_is_whitelisted {
+                work[index].obligation = obligation.delta;
+            }
         } else {
+            require!(mint_is_whitelisted, zynk_core::CoreError::InvalidTokenMint);
             work.push(WorkEntry {
                 suffix: obligation.suffix,
                 mint: obligation.mint,
@@ -114,23 +122,27 @@ fn execute_as_manager<'info>(
         }
     }
 
+    let mut settlement_indexes = Vec::new();
     let mut mint_keys = Vec::new();
-    for entry in &work {
+    for (index, entry) in work.iter().enumerate() {
+        if !ctx
+            .accounts
+            .config
+            .whitelisted_token_mints
+            .contains(&entry.mint)
+        {
+            continue;
+        }
+        settlement_indexes.push(index);
         if !mint_keys.contains(&entry.mint) {
             mint_keys.push(entry.mint);
         }
-    }
-    for mint in &mint_keys {
-        require!(
-            ctx.accounts.config.whitelisted_token_mints.contains(mint),
-            zynk_core::CoreError::InvalidTokenMint
-        );
     }
 
     let expected_accounts = mint_keys
         .len()
         .checked_mul(4)
-        .and_then(|value| value.checked_add(work.len()))
+        .and_then(|value| value.checked_add(settlement_indexes.len()))
         .ok_or(ProgramError::ArithmeticOverflow)?;
     require!(
         remaining_accounts.len() == expected_accounts,
@@ -178,14 +190,15 @@ fn execute_as_manager<'info>(
     }
 
     let destinations_start = mint_keys.len() * 4;
-    let mut destination_accounts = Vec::with_capacity(work.len());
-    for (index, entry) in work.iter().enumerate() {
+    let mut destination_accounts = Vec::with_capacity(settlement_indexes.len());
+    for (destination_index, work_index) in settlement_indexes.iter().enumerate() {
+        let entry = &work[*work_index];
         let mint_index = mint_keys
             .iter()
             .position(|mint| *mint == entry.mint)
             .ok_or(MantleError::InvalidRemainingAccounts)?;
         let mint_group = &mint_accounts[mint_index];
-        let destination = remaining_accounts[destinations_start + index].clone();
+        let destination = remaining_accounts[destinations_start + destination_index].clone();
         let token_account = read_token_account(&destination, &mint_group.token_program)?;
         require_keys_eq!(
             token_account.mint,
@@ -223,7 +236,8 @@ fn execute_as_manager<'info>(
     let bump = ctx.bumps.mvault;
     let signer_seeds: &[&[u8]] = &[MVAULT_SEED, &[bump]];
     let signer = &[&signer_seeds[..]];
-    for (index, entry) in work.iter().enumerate() {
+    for (destination_index, work_index) in settlement_indexes.iter().enumerate() {
+        let entry = &work[*work_index];
         if entry.transferred == 0 {
             continue;
         }
@@ -235,7 +249,7 @@ fn execute_as_manager<'info>(
         transfer_with_mvault_signer(
             &accounts.token_program,
             &accounts.source,
-            &destination_accounts[index],
+            &destination_accounts[destination_index],
             &accounts.mint,
             &ctx.accounts.mvault.to_account_info(),
             accounts.decimals,
@@ -272,14 +286,17 @@ fn execute_as_manager<'info>(
     }
 
     let timestamp = Clock::get()?.unix_timestamp;
-    let settlements: Vec<SettledAmount> = work
+    let settlements: Vec<SettledAmount> = settlement_indexes
         .iter()
-        .map(|entry| SettledAmount {
-            suffix: entry.suffix.clone(),
-            mint: entry.mint,
-            obligation: entry.obligation,
-            transferred: entry.transferred,
-            remaining: entry.obligation - entry.transferred,
+        .map(|index| {
+            let entry = &work[*index];
+            SettledAmount {
+                suffix: entry.suffix.clone(),
+                mint: entry.mint,
+                obligation: entry.obligation,
+                transferred: entry.transferred,
+                remaining: entry.obligation - entry.transferred,
+            }
         })
         .collect();
 

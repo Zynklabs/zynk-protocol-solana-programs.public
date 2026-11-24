@@ -1250,6 +1250,154 @@ describe("zynk-mantle", () => {
     assert.isNull(await provider.connection.getAccountInfo(timelockPda));
   });
 
+  it("settles listed mints while preserving obligations for a delisted mint", async () => {
+    assert.lengthOf((await program.account.mvault.fetch(mvault)).state, 0);
+    const delistedDebt = 12_345;
+    await managerExecute(
+      delistedDebt,
+      createHash("sha256").update("create-delisted-debt").digest()
+    );
+
+    const listedMint = await createMint(
+      provider.connection,
+      manager,
+      manager.publicKey,
+      null,
+      6
+    );
+    await core.methods
+      .updateWhitelistedTokenMint({ add: {} }, listedMint)
+      .accounts({
+        config,
+        authority: ADMIN_KEYPAIR.publicKey,
+        mint: listedMint,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+
+    const listedVaultAta = await createAta(listedMint, mvault);
+    const corePartnerKey = derivedCorePartnerKey(PARTNER_ID, suffix);
+    const [corePdv] = PublicKey.findProgramAddressSync(
+      [Buffer.from("partner_deposit_vault"), corePartnerKey],
+      core.programId
+    );
+    const listedPdvAta = await createAta(listedMint, corePdv);
+    await mintTo(
+      provider.connection,
+      manager,
+      listedMint,
+      listedVaultAta,
+      manager.publicKey,
+      1_000
+    );
+
+    await core.methods
+      .updateWhitelistedTokenMint({ remove: {} }, approvedMint)
+      .accounts({
+        config,
+        authority: ADMIN_KEYPAIR.publicKey,
+        mint: null,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+
+    assert.isFalse(
+      (await core.account.config.fetch(config)).whitelistedTokenMints.some(
+        (mint) => mint.equals(approvedMint)
+      )
+    );
+    const listedPdvBefore = await tokenAmount(listedPdvAta);
+    const managerRoot = createHash("sha256")
+      .update("settle-listed-mint-only")
+      .digest();
+    await managerExecution(
+      [
+        { suffix, delta: new anchor.BN(0), mint: approvedMint },
+        { suffix, delta: new anchor.BN(1_000), mint: listedMint },
+      ],
+      managerRoot,
+      [
+        ...writableAccounts([timelockPda]),
+        readonlyAccount(listedMint),
+        ...writableAccounts([listedVaultAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([listedVaultAta, listedPdvAta]),
+      ]
+    ).rpc();
+
+    const afterManager = await program.account.mvault.fetch(mvault);
+    assert.lengthOf(afterManager.state, 1);
+    assert.isTrue(afterManager.state[0].mint.equals(approvedMint));
+    assert.equal(afterManager.state[0].delta.toNumber(), delistedDebt);
+    assert.equal(await tokenAmount(listedPdvAta), listedPdvBefore + 1_000);
+    assert.equal(await tokenAmount(listedVaultAta), 0);
+
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      20_000
+    );
+    const partnerBalanceBefore = await tokenAmount(partnerApprovedAta);
+    await partnerExecute(
+      [approvedMint],
+      [
+        readonlyAccount(approvedMint),
+        ...writableAccounts([mvaultApprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([partnerApprovedAta]),
+      ]
+    );
+    assert.equal(await tokenAmount(mvaultApprovedAta), delistedDebt);
+    assert.equal(
+      (await tokenAmount(partnerApprovedAta)) - partnerBalanceBefore,
+      20_000 - delistedDebt
+    );
+
+    await core.methods
+      .updateWhitelistedTokenMint({ add: {} }, approvedMint)
+      .accounts({
+        config,
+        authority: ADMIN_KEYPAIR.publicKey,
+        mint: approvedMint,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+    const oldPdvBefore = await tokenAmount(corePdvAta);
+    const settleOldRoot = createHash("sha256")
+      .update("settle-relisted-mint")
+      .digest();
+    await managerExecution(
+      [{ suffix, delta: new anchor.BN(delistedDebt), mint: approvedMint }],
+      settleOldRoot,
+      [
+        ...writableAccounts([timelockPda]),
+        readonlyAccount(approvedMint),
+        ...writableAccounts([mvaultApprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([mvaultApprovedAta, corePdvAta]),
+      ]
+    ).rpc();
+    assert.lengthOf((await program.account.mvault.fetch(mvault)).state, 0);
+    assert.equal(await tokenAmount(corePdvAta), oldPdvBefore + delistedDebt);
+
+    await core.methods
+      .updateWhitelistedTokenMint({ remove: {} }, listedMint)
+      .accounts({
+        config,
+        authority: ADMIN_KEYPAIR.publicKey,
+        mint: null,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([ADMIN_KEYPAIR])
+      .rpc();
+  });
+
   it("requires opposite signer sets for requests and limits revocation to the Core admin", async () => {
     const adminRequest = requestPda("suffixes");
     await expectRefusal(
