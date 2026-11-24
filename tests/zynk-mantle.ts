@@ -69,11 +69,26 @@ describe("zynk-mantle", () => {
       (await provider.connection.getTokenAccountBalance(account)).value.amount
     );
 
-  const requestPda = (kind: "wallets" | "suffixes") =>
+  const requestPda = (kind: "wallets" | "suffixes" | "timelock_duration") =>
     PublicKey.findProgramAddressSync(
       [Buffer.from("request"), Buffer.from(kind)],
       program.programId
     )[0];
+  const requestTimelockDurationUpdate = (
+    duration: anchor.BN,
+    caller = ADMIN_KEYPAIR
+  ) =>
+    program.methods
+      .updateTimelockDuration(duration)
+      .accounts({
+        config,
+        mvault,
+        request: requestPda("timelock_duration"),
+        authority: caller.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([caller])
+      .rpc();
   const requestContentHash = async (request: PublicKey) => {
     const accountInfo = await provider.connection.getAccountInfo(request);
     assert.isNotNull(accountInfo);
@@ -1501,6 +1516,46 @@ describe("zynk-mantle", () => {
       } as any)
       .signers([ADMIN_KEYPAIR])
       .rpc();
+  });
+
+  it("lets the Core admin request a timelock duration change for wallet approval", async () => {
+    const request = requestPda("timelock_duration");
+    const originalDuration = (await program.account.mvault.fetch(mvault))
+      .timelockDuration;
+    const updatedDuration = originalDuration.clone().addn(5);
+
+    await expectRefusal(
+      () => requestTimelockDurationUpdate(updatedDuration, partner),
+      /Unauthorized/
+    );
+    await expectRefusal(
+      () => requestTimelockDurationUpdate(new anchor.BN(-1)),
+      /InvalidTimelockDuration/
+    );
+    assert.isNull(await provider.connection.getAccountInfo(request));
+
+    await requestTimelockDurationUpdate(updatedDuration);
+    const pendingRequest = await program.account.request.fetch(request);
+    assert.isTrue(pendingRequest.requestedByAdmin);
+
+    await expectRefusal(() => resolveRequest(request, manager), /Unauthorized/);
+    assert.equal(
+      (await program.account.mvault.fetch(mvault)).timelockDuration.toString(),
+      originalDuration.toString()
+    );
+
+    await resolveRequest(request, partner);
+    assert.equal(
+      (await program.account.mvault.fetch(mvault)).timelockDuration.toString(),
+      updatedDuration.toString()
+    );
+
+    await requestTimelockDurationUpdate(originalDuration);
+    await resolveRequest(request, partner);
+    assert.equal(
+      (await program.account.mvault.fetch(mvault)).timelockDuration.toString(),
+      originalDuration.toString()
+    );
   });
 
   it("rejects approval when a request is replaced at the same PDA", async () => {

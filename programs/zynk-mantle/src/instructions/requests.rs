@@ -46,6 +46,22 @@ pub(crate) fn update_allowed_suffixes(
     Ok(())
 }
 
+pub(crate) fn update_timelock_duration(
+    ctx: Context<RequestTimelockDurationUpdate>,
+    timelock_duration: i64,
+) -> Result<()> {
+    require!(timelock_duration >= 0, MantleError::InvalidTimelockDuration);
+    let request_key = ctx.accounts.request.key();
+    ctx.accounts.request.requested_by_admin = true;
+    ctx.accounts.request.update = MvaultUpdate::TimelockDuration(timelock_duration);
+    emit!(UpdateRequested {
+        request: request_key,
+        requested_by_admin: true,
+        signer: ctx.accounts.authority.key(),
+    });
+    Ok(())
+}
+
 pub(crate) fn resolve_request(
     ctx: Context<ResolveRequest>,
     expected_request_hash: [u8; 32],
@@ -78,6 +94,13 @@ pub(crate) fn resolve_request(
         MvaultUpdate::AllowedSuffixes(suffixes) => {
             validate_suffixes(suffixes)?;
             ctx.accounts.mvault.allowed_suffixes = suffixes.clone();
+        }
+        MvaultUpdate::TimelockDuration(timelock_duration) => {
+            require!(
+                *timelock_duration >= 0,
+                MantleError::InvalidTimelockDuration
+            );
+            ctx.accounts.mvault.timelock_duration = *timelock_duration;
         }
     }
 

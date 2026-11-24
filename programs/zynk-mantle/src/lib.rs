@@ -57,6 +57,13 @@ pub mod zynk_mantle {
         instructions::requests::update_allowed_suffixes(ctx, suffixes)
     }
 
+    pub fn update_timelock_duration(
+        ctx: Context<RequestTimelockDurationUpdate>,
+        timelock_duration: i64,
+    ) -> Result<()> {
+        instructions::requests::update_timelock_duration(ctx, timelock_duration)
+    }
+
     /// Resolves a request only when `expected_request_hash` matches its current serialized contents.
     /// The hash is SHA-256 of `REQUEST_HASH_DOMAIN` followed by the raw request account data.
     pub fn resolve_request(

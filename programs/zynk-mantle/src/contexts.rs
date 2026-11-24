@@ -93,6 +93,29 @@ pub struct RequestWalletUpdate<'info> {
 }
 
 #[derive(Accounts)]
+pub struct RequestTimelockDurationUpdate<'info> {
+    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
+    pub config: Account<'info, zynk_core::Config>,
+
+    #[account(seeds = [MVAULT_SEED], bump)]
+    pub mvault: Account<'info, Mvault>,
+
+    #[account(
+        init,
+        payer = authority,
+        space = Request::space_for_timelock_duration(),
+        seeds = [REQUEST_SEED, TIMELOCK_DURATION_UPDATE_REQUEST_SEED],
+        bump
+    )]
+    pub request: Account<'info, Request>,
+
+    #[account(mut, constraint = authority.key() == config.admin @ zynk_core::CoreError::Unauthorized)]
+    pub authority: Signer<'info>,
+
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 #[instruction(suffixes: Vec<String>)]
 pub struct RequestSuffixUpdate<'info> {
     #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]

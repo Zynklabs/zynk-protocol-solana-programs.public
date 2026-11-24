@@ -1,6 +1,8 @@
 use anchor_lang::prelude::*;
 
-use crate::{SUFFIX_UPDATE_REQUEST_SEED, WALLET_UPDATE_REQUEST_SEED};
+use crate::{
+    SUFFIX_UPDATE_REQUEST_SEED, TIMELOCK_DURATION_UPDATE_REQUEST_SEED, WALLET_UPDATE_REQUEST_SEED,
+};
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq)]
 pub struct Obligation {
@@ -15,6 +17,7 @@ pub struct Obligation {
 pub enum MvaultUpdate {
     WhitelistedWallets(Vec<Pubkey>),
     AllowedSuffixes(Vec<String>),
+    TimelockDuration(i64),
 }
 
 impl MvaultUpdate {
@@ -22,6 +25,7 @@ impl MvaultUpdate {
         match self {
             Self::WhitelistedWallets(_) => WALLET_UPDATE_REQUEST_SEED,
             Self::AllowedSuffixes(_) => SUFFIX_UPDATE_REQUEST_SEED,
+            Self::TimelockDuration(_) => TIMELOCK_DURATION_UPDATE_REQUEST_SEED,
         }
     }
 }
@@ -84,6 +88,11 @@ impl Mvault {
         match update {
             MvaultUpdate::WhitelistedWallets(wallets) => self.space_for_wallets(wallets),
             MvaultUpdate::AllowedSuffixes(suffixes) => self.space_for_suffixes(suffixes),
+            MvaultUpdate::TimelockDuration(_) => Self::space_for(
+                &self.whitelisted_wallets,
+                &self.allowed_suffixes,
+                &self.state,
+            ),
         }
     }
 
@@ -144,6 +153,10 @@ impl Request {
                 .iter()
                 .map(|suffix| 4 + suffix.len())
                 .sum::<usize>()
+    }
+
+    pub const fn space_for_timelock_duration() -> usize {
+        8 + 1 + 1 + 8
     }
 }
 
