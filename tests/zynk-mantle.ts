@@ -1,6 +1,10 @@
 import * as anchor from "@coral-xyz/anchor";
 import { Program } from "@coral-xyz/anchor";
-import { PublicKey, SystemProgram } from "@solana/web3.js";
+import {
+  ComputeBudgetProgram,
+  PublicKey,
+  SystemProgram,
+} from "@solana/web3.js";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
@@ -380,7 +384,7 @@ describe("zynk-mantle", () => {
       .rpc();
 
     const updated = await program.account.mvault.fetch(mvault);
-    assert.equal(updated.state[0].delta.toNumber(), 0);
+    assert.lengthOf(updated.state, 0);
     assert.equal(await tokenAmount(corePdvAta), 100_000);
     assert.equal(await tokenAmount(partnerApprovedAta), 50_000);
 
@@ -572,12 +576,229 @@ describe("zynk-mantle", () => {
       await managerExecute(delta, root);
 
       const after = await program.account.mvault.fetch(mvault);
-      assert.equal(after.state.length, 1);
-      assert.equal(after.state[0].delta.toNumber(), delta);
+      if (delta === 0) {
+        assert.lengthOf(after.state, 0);
+      } else {
+        assert.lengthOf(after.state, 1);
+        assert.equal(after.state[0].delta.toNumber(), delta);
+      }
       assert.equal(await tokenAmount(mvaultApprovedAta), 0);
       assert.equal(await tokenAmount(corePdvAta), pdvBalanceBefore);
       assert.deepEqual(Buffer.from(after.lastMerkleRoot), root);
     }
+  });
+
+  it("removes settled pairs and keeps manager state bounded", async () => {
+    const pairSuffixes = Array.from(
+      { length: 16 },
+      (_, index) => `settled-${index}`
+    );
+    const suffixRequest = requestPda("suffixes");
+    const setAllowedSuffixes = async (suffixes: string[]) => {
+      await program.methods
+        .updateAllowedSuffixes(suffixes)
+        .accounts({
+          config,
+          mvault,
+          request: suffixRequest,
+          authority: ADMIN_KEYPAIR.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([ADMIN_KEYPAIR])
+        .rpc();
+      await program.methods
+        .resolveRequest()
+        .accounts({
+          request: suffixRequest,
+          mvault,
+          config,
+          authority: partner.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([partner])
+        .rpc();
+    };
+
+    await setAllowedSuffixes(pairSuffixes);
+    const pdvAccounts: PublicKey[] = [];
+    for (const pairSuffix of pairSuffixes) {
+      const corePartnerKey = derivedCorePartnerKey(PARTNER_ID, pairSuffix);
+      const [corePdv] = PublicKey.findProgramAddressSync(
+        [Buffer.from("partner_deposit_vault"), corePartnerKey],
+        core.programId
+      );
+      pdvAccounts.push(await createAta(approvedMint, corePdv));
+    }
+
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      pairSuffixes.length * 1_000
+    );
+    for (const [index, pairSuffix] of pairSuffixes.entries()) {
+      const root = createHash("sha256")
+        .update(`settled-pair-${index}`)
+        .digest();
+      await program.methods
+        .execute({
+          manager: {
+            obligations: [
+              {
+                suffix: pairSuffix,
+                delta: new anchor.BN(1_000),
+                mint: approvedMint,
+              },
+            ],
+            merkleRoot: [...root],
+          },
+        } as any)
+        .accounts({
+          mvault,
+          config,
+          authority: manager.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .remainingAccounts([
+          readonlyAccount(approvedMint),
+          ...writableAccounts([mvaultApprovedAta]),
+          readonlyAccount(TOKEN_PROGRAM_ID),
+          ...writableAccounts([mvaultApprovedAta, pdvAccounts[index]]),
+        ])
+        .signers([manager])
+        .rpc();
+      assert.lengthOf((await program.account.mvault.fetch(mvault)).state, 0);
+    }
+
+    const openSuffixes = pairSuffixes.slice(0, 10);
+    assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+    for (const [index, openSuffix] of openSuffixes.entries()) {
+      const openRoot = createHash("sha256")
+        .update(`open-pair-${index}`)
+        .digest();
+      await program.methods
+        .execute({
+          manager: {
+            obligations: [
+              {
+                suffix: openSuffix,
+                delta: new anchor.BN(1_000_000),
+                mint: approvedMint,
+              },
+            ],
+            merkleRoot: [...openRoot],
+          },
+        } as any)
+        .accounts({
+          mvault,
+          config,
+          authority: manager.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .remainingAccounts([
+          readonlyAccount(approvedMint),
+          ...writableAccounts([mvaultApprovedAta]),
+          readonlyAccount(TOKEN_PROGRAM_ID),
+          ...writableAccounts([mvaultApprovedAta]),
+          ...writableAccounts(pdvAccounts.slice(0, index + 1)),
+        ])
+        .preInstructions([
+          ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+        ])
+        .signers([manager])
+        .rpc();
+    }
+
+    const openState = await program.account.mvault.fetch(mvault);
+    assert.lengthOf(openState.state, 10);
+    assert.isTrue(openState.state.every((entry) => entry.delta.toNumber() > 0));
+    const outstanding = openState.state.reduce(
+      (total, entry) => total + entry.delta.toNumber(),
+      0
+    );
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      outstanding
+    );
+
+    const settleRoot = createHash("sha256").update("settle-ten-pairs").digest();
+    await program.methods
+      .execute({
+        manager: { obligations: [], merkleRoot: [...settleRoot] },
+      } as any)
+      .accounts({
+        mvault,
+        config,
+        authority: manager.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        readonlyAccount(approvedMint),
+        ...writableAccounts([mvaultApprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([mvaultApprovedAta]),
+        ...writableAccounts(pdvAccounts.slice(0, 10)),
+      ])
+      .preInstructions([
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+      ])
+      .signers([manager])
+      .rpc();
+    assert.lengthOf((await program.account.mvault.fetch(mvault)).state, 0);
+    const allocatedSize = (await provider.connection.getAccountInfo(mvault))!
+      .data.length;
+
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      1_000
+    );
+    const reuseRoot = createHash("sha256")
+      .update("reuse-settled-pair")
+      .digest();
+    await program.methods
+      .execute({
+        manager: {
+          obligations: [
+            {
+              suffix: pairSuffixes[10],
+              delta: new anchor.BN(1_000),
+              mint: approvedMint,
+            },
+          ],
+          merkleRoot: [...reuseRoot],
+        },
+      } as any)
+      .accounts({
+        mvault,
+        config,
+        authority: manager.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        readonlyAccount(approvedMint),
+        ...writableAccounts([mvaultApprovedAta]),
+        readonlyAccount(TOKEN_PROGRAM_ID),
+        ...writableAccounts([mvaultApprovedAta, pdvAccounts[10]]),
+      ])
+      .signers([manager])
+      .rpc();
+    assert.lengthOf((await program.account.mvault.fetch(mvault)).state, 0);
+    assert.equal(
+      (await provider.connection.getAccountInfo(mvault))!.data.length,
+      allocatedSize
+    );
+
+    await setAllowedSuffixes([suffix]);
   });
 
   it("requires opposite signer sets for requests and limits revocation to the Core admin", async () => {

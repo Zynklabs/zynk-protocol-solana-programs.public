@@ -172,7 +172,10 @@ pub struct Execute<'info> {
         mut,
         seeds = [MVAULT_SEED],
         bump,
-        realloc = mvault.space_for_plan(&plan),
+        realloc = mvault
+            .to_account_info()
+            .data_len()
+            .max(mvault.space_for_plan(&plan)),
         realloc::payer = authority,
         realloc::zero = false
     )]

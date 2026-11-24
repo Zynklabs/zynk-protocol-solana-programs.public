@@ -255,10 +255,13 @@ fn execute_as_manager<'info>(
     let mvault = &mut ctx.accounts.mvault;
     mvault.state = work
         .into_iter()
-        .map(|entry| Obligation {
-            suffix: entry.suffix,
-            delta: entry.obligation - entry.transferred,
-            mint: entry.mint,
+        .filter_map(|entry| {
+            let delta = entry.obligation - entry.transferred;
+            (delta > 0).then_some(Obligation {
+                suffix: entry.suffix,
+                delta,
+                mint: entry.mint,
+            })
         })
         .collect();
     mvault.last_executed_at = timestamp;

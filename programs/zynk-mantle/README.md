@@ -14,7 +14,7 @@ The Mvault stores:
 
 `PARTNER_ID` is a program constant in `src/constants.rs` and is not stored in the Mvault. The current value is `zp_700100`; set it to the partner's identifier for that program deployment.
 
-`state` lives directly in the Mvault and starts empty. Each `Obligation` records the unpaid amount for one suffix and mint. `delta` is the raw base-unit amount for its mint, not USD or a UI-scaled amount; for a six-decimal mint, 1.5 tokens is `1_500_000` base units. Zero-valued entries remain present after processing.
+`state` lives directly in the Mvault and starts empty. Each `Obligation` records the unpaid amount for one suffix and mint. `delta` is the raw base-unit amount for its mint, not USD or a UI-scaled amount; for a six-decimal mint, 1.5 tokens is `1_500_000` base units. Pairs are removed from `state` once their remaining amount reaches zero.
 
 ## Requests
 
@@ -26,7 +26,7 @@ Either the Core admin or a whitelisted wallet may create a request. Only the opp
 
 The instruction accepts one of two plans:
 
-- `Manager { obligations, merkle_root }`: only the Core manager may call. Submitted obligations replace the stored deltas for matching suffix/mint pairs: pass the full current outstanding amount, not an increment. An explicit zero clears that pair's obligation; omitted pairs retain their stored obligations and are still processed. For each suffix/mint pair, the Mvault pays the effective obligation to that suffix's Core PDV. The mint must be Core-whitelisted. If a mint's balance is insufficient, the available funds are allocated proportionally with deterministic remainder handling, and each pair's unpaid balance is stored. Optional surplus destinations are passed per mint; use that mint's Mvault token account as the destination marker to leave surplus in the Mvault. This branch updates the state, timestamp, Merkle root, and emits `Executed`.
+- `Manager { obligations, merkle_root }`: only the Core manager may call. Submitted obligations replace the stored deltas for matching suffix/mint pairs: pass the full current outstanding amount, not an increment. An explicit zero clears that pair's obligation; omitted pairs retain their stored obligations and are still processed. Pairs with no remaining amount are removed from `state` after settlement. For each suffix/mint pair, the Mvault pays the effective obligation to that suffix's Core PDV. The mint must be Core-whitelisted. If a mint's balance is insufficient, the available funds are allocated proportionally with deterministic remainder handling, and each pair's unpaid balance is stored. Optional surplus destinations are passed per mint; use that mint's Mvault token account as the destination marker to leave surplus in the Mvault. This branch updates the state, timestamp, Merkle root, and emits `Executed`.
 - `Wallet { mints }`: only a whitelisted wallet may call. It may use mints that are not Core-whitelisted. For each mint, the amount reserved is the sum of stored `delta` values for that mint; the wallet can withdraw the balance above that reserve to a token account owned by itself or another whitelisted wallet. This branch does not change state, timestamp, or Merkle root.
 
 `Executed.settlements` reports each pair's effective `obligation` before transfers, the amount `transferred`, and the `remaining` unpaid amount. This includes carried obligations for pairs omitted from the input.
@@ -35,7 +35,7 @@ The instruction accepts one of two plans:
 
 The mint list or obligations are instruction data, while the variable number of actual Solana accounts is supplied through Anchor's `remaining_accounts`. The fixed `execute` accounts are `mvault`, `config`, `authority`, and `system_program`.
 
-Manager-plan remaining accounts are ordered as four accounts per distinct mint (mint, Mvault token account, token program, optional surplus destination; pass the Mvault token account again to omit the destination), followed by one Core PDV token account per suffix/mint state entry. The PDV accounts follow the stored state order, with new pairs appended in the order they appear in `obligations`.
+Manager-plan remaining accounts are ordered as four accounts per distinct mint (mint, Mvault token account, token program, optional surplus destination; pass the Mvault token account again to omit the destination), followed by one Core PDV token account per pair processed. Existing state entries come first in stored order; new pairs are appended in the order they appear in `obligations`.
 
 Wallet-plan remaining accounts are four accounts per requested mint (mint, Mvault token account, token program, destination token account), in the same order as the `mints` input.
 
