@@ -703,6 +703,82 @@ describe("zynk-mantle", () => {
     }
   });
 
+  it("lets the manager clear stored obligations for delisted suffixes", async () => {
+    const suffixRequest = requestPda("suffixes");
+    const requestSuffixUpdate = async (suffixes: string[]) => {
+      await program.methods
+        .updateAllowedSuffixes(suffixes)
+        .accounts({
+          config,
+          mvault,
+          request: suffixRequest,
+          authority: ADMIN_KEYPAIR.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([ADMIN_KEYPAIR])
+        .rpc();
+      await program.methods
+        .resolveRequest()
+        .accounts({
+          request: suffixRequest,
+          mvault,
+          config,
+          authority: partner.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([partner])
+        .rpc();
+    };
+    const executeObligation = (
+      targetSuffix: string,
+      delta: number,
+      label: string
+    ) =>
+      managerExecution(
+        [
+          {
+            suffix: targetSuffix,
+            delta: new anchor.BN(delta),
+            mint: approvedMint,
+          },
+        ],
+        createHash("sha256").update(label).digest(),
+        [...writableAccounts([timelockPda]), ...managerSettlementAccounts()]
+      ).rpc();
+
+    await managerExecute(
+      7_500,
+      createHash("sha256").update("delisted-suffix-obligation").digest()
+    );
+    await requestSuffixUpdate(["fees"]);
+
+    const delisted = await program.account.mvault.fetch(mvault);
+    assert.deepEqual(delisted.allowedSuffixes, ["fees"]);
+    assert.lengthOf(delisted.state, 1);
+    assert.equal(delisted.state[0].suffix, suffix);
+    assert.equal(delisted.state[0].delta.toNumber(), 7_500);
+
+    await expectRefusal(
+      () => executeObligation(suffix, 1, "positive-delisted-obligation"),
+      /SuffixNotAllowed/
+    );
+    await expectRefusal(
+      () => executeObligation("untracked", 0, "untracked-zero-obligation"),
+      /SuffixNotAllowed/
+    );
+
+    const stillDelisted = await program.account.mvault.fetch(mvault);
+    assert.lengthOf(stillDelisted.state, 1);
+    assert.equal(stillDelisted.state[0].delta.toNumber(), 7_500);
+
+    await executeObligation(suffix, 0, "clear-delisted-obligation");
+    const cleared = await program.account.mvault.fetch(mvault);
+    assert.deepEqual(cleared.allowedSuffixes, ["fees"]);
+    assert.lengthOf(cleared.state, 0);
+
+    await requestSuffixUpdate([suffix]);
+  });
+
   it("removes settled pairs and keeps manager state bounded", async () => {
     const pairSuffixes = Array.from(
       { length: 16 },

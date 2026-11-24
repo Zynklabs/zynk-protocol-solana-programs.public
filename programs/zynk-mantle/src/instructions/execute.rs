@@ -88,8 +88,13 @@ fn execute_as_manager<'info>(
 
     let mut seen_obligations: Vec<(String, Pubkey)> = Vec::new();
     for obligation in obligations {
+        let existing = work
+            .iter()
+            .position(|entry| entry.suffix == obligation.suffix && entry.mint == obligation.mint);
+        let suffix_is_allowed = mvault.allowed_suffixes.contains(&obligation.suffix);
+        // A delisted suffix can only be referenced to clear an existing obligation.
         require!(
-            mvault.allowed_suffixes.contains(&obligation.suffix),
+            suffix_is_allowed || (obligation.delta == 0 && existing.is_some()),
             MantleError::SuffixNotAllowed
         );
         require!(
@@ -99,16 +104,13 @@ fn execute_as_manager<'info>(
             MantleError::DuplicateEntry
         );
         seen_obligations.push((obligation.suffix.clone(), obligation.mint));
-        let existing = work
-            .iter()
-            .position(|entry| entry.suffix == obligation.suffix && entry.mint == obligation.mint);
         let mint_is_whitelisted = ctx
             .accounts
             .config
             .whitelisted_token_mints
             .contains(&obligation.mint);
         if let Some(index) = existing {
-            if mint_is_whitelisted {
+            if mint_is_whitelisted || !suffix_is_allowed {
                 work[index].obligation = obligation.delta;
             }
         } else {
