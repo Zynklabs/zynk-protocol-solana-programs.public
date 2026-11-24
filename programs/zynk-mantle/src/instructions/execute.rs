@@ -43,6 +43,37 @@ fn execute_as_manager<'info>(
         zynk_core::CoreError::Unauthorized
     );
 
+    let (timelock_account, remaining_accounts) = ctx
+        .remaining_accounts
+        .split_first()
+        .ok_or(MantleError::InvalidRemainingAccounts)?;
+    let (expected_timelock, _) = Pubkey::find_program_address(&[TIMELOCK_SEED], ctx.program_id);
+    require_keys_eq!(
+        *timelock_account.key,
+        expected_timelock,
+        zynk_core::CoreError::InvalidAccount
+    );
+    require!(
+        timelock_account.is_writable,
+        zynk_core::CoreError::InvalidAccount
+    );
+    let timelock_scheduled = if timelock_account.owner == ctx.program_id {
+        let data = timelock_account.try_borrow_data()?;
+        Timelock::try_deserialize(&mut &data[..])?;
+        true
+    } else {
+        require_keys_eq!(
+            *timelock_account.owner,
+            anchor_lang::system_program::ID,
+            zynk_core::CoreError::InvalidAccount
+        );
+        require!(
+            timelock_account.data_is_empty(),
+            zynk_core::CoreError::InvalidAccount
+        );
+        false
+    };
+
     let mvault = &ctx.accounts.mvault;
     let mut work: Vec<WorkEntry> = mvault
         .state
@@ -102,17 +133,17 @@ fn execute_as_manager<'info>(
         .and_then(|value| value.checked_add(work.len()))
         .ok_or(ProgramError::ArithmeticOverflow)?;
     require!(
-        ctx.remaining_accounts.len() == expected_accounts,
+        remaining_accounts.len() == expected_accounts,
         MantleError::InvalidRemainingAccounts
     );
 
     let mut mint_accounts = Vec::with_capacity(mint_keys.len());
     for (index, mint_key) in mint_keys.iter().enumerate() {
         let base = index * 4;
-        let mint_info = ctx.remaining_accounts[base].clone();
-        let source_info = ctx.remaining_accounts[base + 1].clone();
-        let token_program = ctx.remaining_accounts[base + 2].clone();
-        let recipient_info = ctx.remaining_accounts[base + 3].clone();
+        let mint_info = remaining_accounts[base].clone();
+        let source_info = remaining_accounts[base + 1].clone();
+        let token_program = remaining_accounts[base + 2].clone();
+        let recipient_info = remaining_accounts[base + 3].clone();
         require_keys_eq!(*mint_info.key, *mint_key, zynk_core::CoreError::InvalidAccount);
 
         let mint = read_mint(&mint_info, &token_program)?;
@@ -154,7 +185,7 @@ fn execute_as_manager<'info>(
             .position(|mint| *mint == entry.mint)
             .ok_or(MantleError::InvalidRemainingAccounts)?;
         let mint_group = &mint_accounts[mint_index];
-        let destination = ctx.remaining_accounts[destinations_start + index].clone();
+        let destination = remaining_accounts[destinations_start + index].clone();
         let token_account = read_token_account(&destination, &mint_group.token_program)?;
         require_keys_eq!(
             token_account.mint,
@@ -266,6 +297,13 @@ fn execute_as_manager<'info>(
         .collect();
     mvault.last_executed_at = timestamp;
     mvault.last_merkle_root = merkle_root;
+
+    if timelock_scheduled {
+        zynk_core::close_account(timelock_account, &ctx.accounts.authority)?;
+        emit!(TimelockRevoked {
+            authority: ctx.accounts.authority.key(),
+        });
+    }
 
     emit!(Executed {
         partner_id: PARTNER_ID.to_string(),

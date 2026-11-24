@@ -1,8 +1,10 @@
 import * as anchor from "@coral-xyz/anchor";
 import { Program } from "@coral-xyz/anchor";
 import {
+  AccountMeta,
   ComputeBudgetProgram,
   PublicKey,
+  SYSVAR_CLOCK_PUBKEY,
   SystemProgram,
 } from "@solana/web3.js";
 import {
@@ -76,6 +78,10 @@ describe("zynk-mantle", () => {
     [Buffer.from("timelock")],
     program.programId
   );
+  const [wrongTimelockPda] = PublicKey.findProgramAddressSync(
+    [Buffer.from("timelock"), Buffer.from("wrong")],
+    program.programId
+  );
   const requestTimelock = (caller = partner) =>
     program.methods
       .requestTimelock()
@@ -127,38 +133,42 @@ describe("zynk-mantle", () => {
       )
     ).address;
 
-  const managerExecute = (
-    delta: number,
+  const managerSettlementAccounts = (destination = mvaultApprovedAta) => [
+    readonlyAccount(approvedMint),
+    ...writableAccounts([mvaultApprovedAta]),
+    readonlyAccount(TOKEN_PROGRAM_ID),
+    ...writableAccounts([destination, corePdvAta]),
+  ];
+
+  const managerExecution = (
+    obligations: { suffix: string; delta: anchor.BN; mint: PublicKey }[],
     root: Buffer,
-    destination = mvaultApprovedAta
+    remainingAccounts: AccountMeta[]
   ) =>
     program.methods
-      .execute({
-        manager: {
-          obligations: [
-            {
-              suffix,
-              delta: new anchor.BN(delta),
-              mint: approvedMint,
-            },
-          ],
-          merkleRoot: [...root],
-        },
-      } as any)
+      .execute({ manager: { obligations, merkleRoot: [...root] } } as any)
       .accounts({
         mvault,
         config,
         authority: manager.publicKey,
         systemProgram: SystemProgram.programId,
       } as any)
-      .remainingAccounts([
-        readonlyAccount(approvedMint),
-        ...writableAccounts([mvaultApprovedAta]),
-        readonlyAccount(TOKEN_PROGRAM_ID),
-        ...writableAccounts([destination, corePdvAta]),
-      ])
-      .signers([manager])
-      .rpc();
+      .remainingAccounts(remainingAccounts)
+      .signers([manager]);
+
+  const managerExecute = (
+    delta: number,
+    root: Buffer,
+    destination = mvaultApprovedAta
+  ) =>
+    managerExecution(
+      [{ suffix, delta: new anchor.BN(delta), mint: approvedMint }],
+      root,
+      [
+        ...writableAccounts([timelockPda]),
+        ...managerSettlementAccounts(destination),
+      ]
+    ).rpc();
 
   const partnerExecute = (
     mints: PublicKey[],
@@ -192,6 +202,109 @@ describe("zynk-mantle", () => {
     }
     assert.isDefined(failure, `Expected failure matching ${reason}`);
     assert.match(String(failure.message), reason);
+  };
+
+  const expectManagerRefusal = async (
+    attempt: () => Promise<string>,
+    description: string
+  ) => {
+    let failure: any;
+    try {
+      await attempt();
+    } catch (error) {
+      failure = error;
+    }
+    assert.isDefined(failure, `Expected manager rejection: ${description}`);
+    const logs: string[] = failure.logs || [];
+    assert.isTrue(
+      logs.some((line) =>
+        line.startsWith(`Program ${program.programId.toBase58()} failed:`)
+      ),
+      `Expected a Mantle program failure for ${description}: ${String(failure)}`
+    );
+    return failure;
+  };
+
+  const confirmedTransaction = async (signature: string) => {
+    await provider.connection.confirmTransaction(signature, "confirmed");
+    const transaction = await provider.connection.getTransaction(signature, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    });
+    assert.isNotNull(transaction, `Missing transaction ${signature}`);
+    assert.isNotNull(
+      transaction!.meta,
+      `Missing transaction metadata ${signature}`
+    );
+    return transaction!;
+  };
+
+  const transactionEvents = (logs: string[]) =>
+    Array.from(
+      new anchor.EventParser(program.programId, program.coder).parseLogs(logs)
+    );
+
+  const sendFailedTransaction = async (
+    instructions: anchor.web3.TransactionInstruction[],
+    signers: anchor.web3.Keypair[] = []
+  ) => {
+    const { blockhash } = await provider.connection.getLatestBlockhash(
+      "confirmed"
+    );
+    const transaction = new anchor.web3.Transaction({
+      feePayer: manager.publicKey,
+      recentBlockhash: blockhash,
+    }).add(...instructions);
+    transaction.sign(manager, ...signers);
+    const signature = await provider.connection.sendRawTransaction(
+      transaction.serialize(),
+      { skipPreflight: true }
+    );
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const receipt = await provider.connection.getTransaction(signature, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      });
+      if (receipt?.meta) {
+        assert.isNotNull(receipt.meta.err);
+        return receipt;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error(`Failed transaction was not confirmed: ${signature}`);
+  };
+
+  const assertManagerRefund = (
+    meta: { preBalances: number[]; postBalances: number[]; fee: number },
+    rent: number,
+    mvaultRentChange: number
+  ) => {
+    const before = meta.preBalances[0];
+    const after = meta.postBalances[0];
+    const refund = after - before + meta.fee + mvaultRentChange;
+    if (Number.isSafeInteger(before) && Number.isSafeInteger(after)) {
+      assert.equal(refund, rent);
+    } else {
+      // RPC balances are JS numbers, which may round a heavily funded payer.
+      const precision = Number.EPSILON * Math.max(before, after);
+      assert.closeTo(refund, rent, precision);
+    }
+  };
+
+  const waitForTimelock = async (eta: anchor.BN) => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const clock = await provider.connection.getAccountInfo(
+        SYSVAR_CLOCK_PUBKEY,
+        "confirmed"
+      );
+      assert.isNotNull(clock, "Clock sysvar is unavailable");
+      // The Clock sysvar's unix_timestamp is the i64 at byte offset 32.
+      if (Number(clock!.data.readBigInt64LE(32)) >= eta.toNumber()) return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    assert.fail(`Clock did not reach timelock ETA ${eta.toString()}`);
   };
 
   before(async () => {
@@ -375,6 +488,7 @@ describe("zynk-mantle", () => {
         systemProgram: SystemProgram.programId,
       } as any)
       .remainingAccounts([
+        ...writableAccounts([timelockPda]),
         readonlyAccount(approvedMint),
         ...writableAccounts([mvaultApprovedAta]),
         readonlyAccount(TOKEN_PROGRAM_ID),
@@ -544,6 +658,7 @@ describe("zynk-mantle", () => {
         systemProgram: SystemProgram.programId,
       } as any)
       .remainingAccounts([
+        ...writableAccounts([timelockPda]),
         readonlyAccount(approvedMint),
         ...writableAccounts([mvaultApprovedAta]),
         readonlyAccount(TOKEN_PROGRAM_ID),
@@ -662,6 +777,7 @@ describe("zynk-mantle", () => {
           systemProgram: SystemProgram.programId,
         } as any)
         .remainingAccounts([
+          ...writableAccounts([timelockPda]),
           readonlyAccount(approvedMint),
           ...writableAccounts([mvaultApprovedAta]),
           readonlyAccount(TOKEN_PROGRAM_ID),
@@ -698,6 +814,7 @@ describe("zynk-mantle", () => {
           systemProgram: SystemProgram.programId,
         } as any)
         .remainingAccounts([
+          ...writableAccounts([timelockPda]),
           readonlyAccount(approvedMint),
           ...writableAccounts([mvaultApprovedAta]),
           readonlyAccount(TOKEN_PROGRAM_ID),
@@ -739,6 +856,7 @@ describe("zynk-mantle", () => {
         systemProgram: SystemProgram.programId,
       } as any)
       .remainingAccounts([
+        ...writableAccounts([timelockPda]),
         readonlyAccount(approvedMint),
         ...writableAccounts([mvaultApprovedAta]),
         readonlyAccount(TOKEN_PROGRAM_ID),
@@ -785,6 +903,7 @@ describe("zynk-mantle", () => {
         systemProgram: SystemProgram.programId,
       } as any)
       .remainingAccounts([
+        ...writableAccounts([timelockPda]),
         readonlyAccount(approvedMint),
         ...writableAccounts([mvaultApprovedAta]),
         readonlyAccount(TOKEN_PROGRAM_ID),
@@ -799,6 +918,336 @@ describe("zynk-mantle", () => {
     );
 
     await setAllowedSuffixes([suffix]);
+  });
+
+  it("requires the writable canonical timelock even when it is uninitialized and there is no settlement", async () => {
+    assert.isNull(await provider.connection.getAccountInfo(timelockPda));
+    const vaultBefore = await provider.connection.getAccountInfo(mvault);
+    assert.isNotNull(vaultBefore);
+    const root = createHash("sha256").update("empty-manager-plan").digest();
+    const invalidAccounts = [
+      { description: "missing timelock", accounts: [] },
+      {
+        description: "wrong PDA",
+        accounts: writableAccounts([wrongTimelockPda]),
+      },
+      {
+        description: "program-owned non-timelock",
+        accounts: writableAccounts([mvault]),
+      },
+      {
+        description: "readonly timelock",
+        accounts: [readonlyAccount(timelockPda)],
+      },
+    ];
+
+    for (const { description, accounts } of invalidAccounts) {
+      await expectManagerRefusal(
+        () => managerExecution([], root, accounts).rpc(),
+        description
+      );
+      assert.deepEqual(
+        (await provider.connection.getAccountInfo(mvault))!.data,
+        vaultBefore!.data
+      );
+      assert.isNull(await provider.connection.getAccountInfo(timelockPda));
+    }
+
+    const signature = await managerExecution(
+      [],
+      root,
+      writableAccounts([timelockPda])
+    ).rpc();
+    const transaction = await confirmedTransaction(signature);
+    assert.isNull(transaction.meta!.err);
+    const events = transactionEvents(transaction.meta!.logMessages || []);
+    assert.lengthOf(
+      events.filter((event) => event.name === "executed"),
+      1
+    );
+    assert.lengthOf(
+      events.filter((event) => event.name === "timelockRevoked"),
+      0
+    );
+    assert.deepEqual(
+      Buffer.from((await program.account.mvault.fetch(mvault)).lastMerkleRoot),
+      root
+    );
+    assert.isNull(await provider.connection.getAccountInfo(timelockPda));
+  });
+
+  it("rejects invalid manager accounts and preserves a scheduled timelock on failure", async () => {
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      1_000
+    );
+    await requestTimelock(partner);
+    const lockBefore = await provider.connection.getAccountInfo(timelockPda);
+    const vaultBefore = await provider.connection.getAccountInfo(mvault);
+    assert.isNotNull(lockBefore);
+    assert.isNotNull(vaultBefore);
+    const sourceBefore = await tokenAmount(mvaultApprovedAta);
+    const pdvBefore = await tokenAmount(corePdvAta);
+    const partnerBefore = await tokenAmount(partnerApprovedAta);
+    const root = createHash("sha256").update("rejected-manager-plan").digest();
+    const obligations = [
+      { suffix, delta: new anchor.BN(1_000), mint: approvedMint },
+    ];
+    const settlement = managerSettlementAccounts(partnerApprovedAta);
+    const invalidAccounts = [
+      { description: "missing timelock", accounts: settlement },
+      {
+        description: "wrong PDA",
+        accounts: [...writableAccounts([wrongTimelockPda]), ...settlement],
+      },
+      {
+        description: "program-owned non-timelock",
+        accounts: [...writableAccounts([mvault]), ...settlement],
+      },
+      {
+        description: "readonly timelock",
+        accounts: [readonlyAccount(timelockPda), ...settlement],
+      },
+      {
+        description: "timelock after the first account",
+        accounts: [
+          settlement[0],
+          ...writableAccounts([timelockPda]),
+          ...settlement.slice(1),
+        ],
+      },
+    ];
+    const assertUnchanged = async () => {
+      const lockAfter = await provider.connection.getAccountInfo(timelockPda);
+      assert.isNotNull(lockAfter);
+      assert.isTrue(lockAfter!.owner.equals(lockBefore!.owner));
+      assert.equal(lockAfter!.lamports, lockBefore!.lamports);
+      assert.deepEqual(lockAfter!.data, lockBefore!.data);
+      assert.deepEqual(
+        (await provider.connection.getAccountInfo(mvault))!.data,
+        vaultBefore!.data
+      );
+      assert.equal(await tokenAmount(mvaultApprovedAta), sourceBefore);
+      assert.equal(await tokenAmount(corePdvAta), pdvBefore);
+      assert.equal(await tokenAmount(partnerApprovedAta), partnerBefore);
+    };
+
+    for (const { description, accounts } of invalidAccounts) {
+      await expectManagerRefusal(
+        () => managerExecution(obligations, root, accounts).rpc(),
+        description
+      );
+      await assertUnchanged();
+    }
+
+    const invalidPdv = [
+      ...writableAccounts([timelockPda]),
+      ...settlement.slice(0, 4),
+      ...writableAccounts([partnerApprovedAta]),
+    ];
+    const failure = await expectManagerRefusal(
+      () => managerExecution(obligations, root, invalidPdv).rpc(),
+      "invalid PDV after a valid timelock"
+    );
+    assert.match(String(failure.message), /InvalidAccount/);
+    await assertUnchanged();
+
+    const invalidReceipt = await sendFailedTransaction([
+      await managerExecution(obligations, root, invalidPdv).instruction(),
+    ]);
+    assert.include(
+      (invalidReceipt.meta!.logMessages || []).join("\n"),
+      "Error Code: InvalidAccount"
+    );
+    await assertUnchanged();
+
+    // Even a later instruction failure must roll back a manager execution that
+    // reached the end of the program, including the close and token transfers.
+    const managerInstruction = await managerExecution(obligations, root, [
+      ...writableAccounts([timelockPda]),
+      ...settlement,
+    ]).instruction();
+    const intruderBalance = await provider.connection.getBalance(
+      intruder.publicKey
+    );
+    const failedReceipt = await sendFailedTransaction(
+      [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+        managerInstruction,
+        SystemProgram.transfer({
+          fromPubkey: intruder.publicKey,
+          toPubkey: manager.publicKey,
+          lamports: intruderBalance + 1,
+        }),
+      ],
+      [intruder]
+    );
+    assert.equal((failedReceipt.meta!.err as any).InstructionError[0], 2);
+    assert.include(
+      failedReceipt.meta!.logMessages || [],
+      `Program ${program.programId.toBase58()} success`
+    );
+    await assertUnchanged();
+
+    await managerExecute(
+      1_000,
+      createHash("sha256").update("settle-after-manager-failure").digest()
+    );
+    assert.isNull(await provider.connection.getAccountInfo(timelockPda));
+    assert.equal(await tokenAmount(corePdvAta), pdvBefore + 1_000);
+    assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+  });
+
+  it("closes an immature timelock during manager settlement and refunds its rent", async () => {
+    assert.isNull(await provider.connection.getAccountInfo(timelockPda));
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      5_000
+    );
+    const pdvBefore = await tokenAmount(corePdvAta);
+    const partnerBefore = await tokenAmount(partnerApprovedAta);
+    const mvaultLamportsBefore = await provider.connection.getBalance(mvault);
+    const rent = await provider.connection.getMinimumBalanceForRentExemption(
+      48
+    );
+    const root = createHash("sha256").update("immature-manager-close").digest();
+    const scheduleInstruction = await program.methods
+      .requestTimelock()
+      .accounts({
+        timelock: timelockPda,
+        mvault,
+        authority: partner.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .instruction();
+
+    // Scheduling and execution in one transaction use the same Clock value.
+    const signature = await managerExecution(
+      [{ suffix, delta: new anchor.BN(1_500), mint: approvedMint }],
+      root,
+      [
+        ...writableAccounts([timelockPda]),
+        ...managerSettlementAccounts(partnerApprovedAta),
+      ]
+    )
+      .preInstructions([scheduleInstruction])
+      .signers([partner])
+      .rpc();
+    const transaction = await confirmedTransaction(signature);
+    assert.isNull(transaction.meta!.err);
+    const events = transactionEvents(transaction.meta!.logMessages || []);
+    const scheduled = events.filter(
+      (event) => event.name === "timelockScheduled"
+    );
+    const executed = events.filter((event) => event.name === "executed");
+    const revoked = events.filter((event) => event.name === "timelockRevoked");
+    assert.lengthOf(scheduled, 1);
+    assert.lengthOf(executed, 1);
+    assert.lengthOf(revoked, 1);
+    assert.isTrue(
+      (scheduled[0].data as any).authority.equals(partner.publicKey)
+    );
+    assert.isAbove(
+      (scheduled[0].data as any).eta.toNumber(),
+      (executed[0].data as any).timestamp.toNumber()
+    );
+    assert.isTrue((revoked[0].data as any).authority.equals(manager.publicKey));
+    assertManagerRefund(
+      transaction.meta!,
+      rent,
+      (await provider.connection.getBalance(mvault)) - mvaultLamportsBefore
+    );
+    assert.isNull(await provider.connection.getAccountInfo(timelockPda));
+    assert.equal(await tokenAmount(corePdvAta), pdvBefore + 1_500);
+    assert.equal(await tokenAmount(partnerApprovedAta), partnerBefore + 3_500);
+    assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+    const vault = await program.account.mvault.fetch(mvault);
+    assert.lengthOf(vault.state, 0);
+    assert.deepEqual(Buffer.from(vault.lastMerkleRoot), root);
+  });
+
+  it("closes a matured timelock and requires a fresh request for wallet withdrawal", async () => {
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      6_000
+    );
+    await requestTimelock(partner);
+    const scheduled = await program.account.timelock.fetch(timelockPda);
+    const lockBefore = await provider.connection.getAccountInfo(timelockPda);
+    assert.isNotNull(lockBefore);
+    await waitForTimelock(scheduled.eta);
+
+    const pdvBefore = await tokenAmount(corePdvAta);
+    const partnerBefore = await tokenAmount(partnerApprovedAta);
+    const mvaultLamportsBefore = await provider.connection.getBalance(mvault);
+    const root = createHash("sha256").update("mature-manager-close").digest();
+    const signature = await managerExecute(2_000, root, partnerApprovedAta);
+    const transaction = await confirmedTransaction(signature);
+    assert.isNull(transaction.meta!.err);
+    const events = transactionEvents(transaction.meta!.logMessages || []);
+    const executed = events.filter((event) => event.name === "executed");
+    const revoked = events.filter((event) => event.name === "timelockRevoked");
+    assert.lengthOf(executed, 1);
+    assert.lengthOf(revoked, 1);
+    assert.isAtLeast(
+      (executed[0].data as any).timestamp.toNumber(),
+      scheduled.eta.toNumber()
+    );
+    assert.isTrue((revoked[0].data as any).authority.equals(manager.publicKey));
+    assertManagerRefund(
+      transaction.meta!,
+      lockBefore!.lamports,
+      (await provider.connection.getBalance(mvault)) - mvaultLamportsBefore
+    );
+    assert.isNull(await provider.connection.getAccountInfo(timelockPda));
+    assert.equal(await tokenAmount(corePdvAta), pdvBefore + 2_000);
+    assert.equal(await tokenAmount(partnerApprovedAta), partnerBefore + 4_000);
+    assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+    const vault = await program.account.mvault.fetch(mvault);
+    assert.lengthOf(vault.state, 0);
+    assert.deepEqual(Buffer.from(vault.lastMerkleRoot), root);
+
+    await mintTo(
+      provider.connection,
+      manager,
+      approvedMint,
+      mvaultApprovedAta,
+      manager.publicKey,
+      700
+    );
+    const walletAccounts = [
+      readonlyAccount(approvedMint),
+      ...writableAccounts([mvaultApprovedAta]),
+      readonlyAccount(TOKEN_PROGRAM_ID),
+      ...writableAccounts([partnerApprovedAta]),
+    ];
+    await expectRefusal(
+      () => partnerExecute([approvedMint], walletAccounts, true),
+      /TimelockNotScheduled/
+    );
+    assert.equal(await tokenAmount(mvaultApprovedAta), 700);
+    assert.equal(await tokenAmount(partnerApprovedAta), partnerBefore + 4_000);
+
+    await requestTimelock(partner);
+    const freshTimelock = await program.account.timelock.fetch(timelockPda);
+    assert.isTrue(freshTimelock.authority.equals(partner.publicKey));
+    await waitForTimelock(freshTimelock.eta);
+    await partnerExecute([approvedMint], walletAccounts, true);
+    assert.equal(await tokenAmount(partnerApprovedAta), partnerBefore + 4_700);
+    assert.equal(await tokenAmount(mvaultApprovedAta), 0);
+    assert.isNull(await provider.connection.getAccountInfo(timelockPda));
   });
 
   it("requires opposite signer sets for requests and limits revocation to the Core admin", async () => {
