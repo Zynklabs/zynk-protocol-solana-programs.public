@@ -4,13 +4,12 @@ use anchor_lang::prelude::*;
 pub enum MantleError {
     #[msg("Partner identifier must not be empty or too long")]
     InvalidPartnerId,
-    #[msg("Suffix must not be empty or too long")]
+    #[msg("Suffix is too long")]
     InvalidSuffix,
     #[msg("Wallet list must not contain duplicates or the zero address")]
     InvalidWalletList,
     #[msg("Suffix list must not contain duplicates")]
     DuplicateSuffix,
-
     #[msg("Suffix is not allowed")]
     SuffixNotAllowed,
     #[msg("Duplicate suffix and mint entry")]
