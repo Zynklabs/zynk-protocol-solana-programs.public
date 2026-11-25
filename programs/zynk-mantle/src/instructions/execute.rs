@@ -7,6 +7,7 @@ struct WorkEntry {
     suffix: String,
     mint: Pubkey,
     obligation: u64,
+    original_obligation: Option<u64>,
     transferred: u64,
 }
 
@@ -17,6 +18,7 @@ struct MintAccounts<'info> {
     recipient: AccountInfo<'info>,
     decimals: u8,
     available: u64,
+    recipient_amount: u64,
 }
 
 pub(crate) fn execute<'info>(
@@ -86,6 +88,7 @@ fn execute_as_manager<'info>(
             suffix: entry.suffix.clone(),
             mint: entry.mint,
             obligation: entry.delta,
+            original_obligation: Some(entry.delta),
             transferred: 0,
         })
         .collect();
@@ -123,6 +126,7 @@ fn execute_as_manager<'info>(
                 suffix: obligation.suffix,
                 mint: obligation.mint,
                 obligation: obligation.delta,
+                original_obligation: None,
                 transferred: 0,
             });
         }
@@ -173,7 +177,7 @@ fn execute_as_manager<'info>(
         );
         require_keys_eq!(source.mint, *mint_key, zynk_core::CoreError::InvalidAccount);
 
-        if recipient_info.key != source_info.key {
+        let recipient_amount = if recipient_info.key != source_info.key {
             let recipient = read_token_account(&recipient_info, &token_program)?;
             require_keys_eq!(recipient.mint, *mint_key, zynk_core::CoreError::InvalidAccount);
             require!(
@@ -183,7 +187,10 @@ fn execute_as_manager<'info>(
                     .contains(&recipient.owner),
                 MantleError::InvalidSurplusRecipient
             );
-        }
+            recipient.amount
+        } else {
+            0
+        };
 
         mint_accounts.push(MintAccounts {
             mint: mint_info,
@@ -192,6 +199,7 @@ fn execute_as_manager<'info>(
             recipient: recipient_info,
             decimals: mint.decimals,
             available: source.amount,
+            recipient_amount,
         });
     }
 
@@ -288,21 +296,40 @@ fn execute_as_manager<'info>(
                 surplus,
                 signer,
             )?;
+            let recipient_after =
+                read_token_account(&accounts.recipient, &accounts.token_program)?;
+            let amount_received = recipient_after
+                .amount
+                .checked_sub(accounts.recipient_amount)
+                .ok_or(ProgramError::ArithmeticOverflow)?;
+            emit!(FundsTransferred {
+                partner_id: PARTNER_ID.to_string(),
+                kind: TransferKind::ManagerSurplus,
+                mint: *mint_key,
+                amount: amount_received,
+                authority: ctx.accounts.authority.key(),
+                recipient: *accounts.recipient.key,
+            });
         }
     }
 
     let timestamp = Clock::get()?.unix_timestamp;
     let settlements: Vec<SettledAmount> = settlement_indexes
         .iter()
-        .map(|index| {
+        .filter_map(|index| {
             let entry = &work[*index];
-            SettledAmount {
+            let remaining = entry.obligation - entry.transferred;
+            let changed = match entry.original_obligation {
+                Some(original) => original != remaining || remaining == 0 || entry.transferred > 0,
+                None => remaining > 0 || entry.transferred > 0,
+            };
+            changed.then(|| SettledAmount {
                 suffix: entry.suffix.clone(),
                 mint: entry.mint,
                 obligation: entry.obligation,
                 transferred: entry.transferred,
-                remaining: entry.obligation - entry.transferred,
-            }
+                remaining,
+            })
         })
         .collect();
 
@@ -500,14 +527,20 @@ fn execute_as_partner<'info>(
                 amount,
                 signer,
             )?;
+            let recipient_after = read_token_account(&recipient_info, &token_program)?;
+            let amount_received = recipient_after
+                .amount
+                .checked_sub(recipient.amount)
+                .ok_or(ProgramError::ArithmeticOverflow)?;
+            emit!(FundsTransferred {
+                partner_id: PARTNER_ID.to_string(),
+                kind: TransferKind::WalletWithdrawal,
+                mint: *mint_key,
+                amount: amount_received,
+                authority,
+                recipient: *recipient_info.key,
+            });
         }
-        emit!(WalletFundsWithdrawn {
-            partner_id: PARTNER_ID.to_string(),
-            mint: *mint_key,
-            amount,
-            authority,
-            recipient: recipient.owner,
-        });
     }
 
     if let Some(timelock_acc) = timelock_info {

@@ -3,15 +3,23 @@ import { Program } from "@coral-xyz/anchor";
 import {
   AccountMeta,
   ComputeBudgetProgram,
+  Keypair,
   PublicKey,
   SYSVAR_CLOCK_PUBKEY,
   SystemProgram,
+  Transaction,
+  sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  ExtensionType,
+  TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  createInitializeMintInstruction,
+  createInitializeTransferFeeConfigInstruction,
   createMint,
   getMint,
+  getMintLen,
   getOrCreateAssociatedTokenAccount,
   mintTo,
 } from "@solana/spl-token";
@@ -170,6 +178,21 @@ describe("zynk-mantle", () => {
         undefined,
         undefined,
         TOKEN_PROGRAM_ID,
+        ASSOCIATED_TOKEN_PROGRAM_ID
+      )
+    ).address;
+
+  const createToken2022Ata = async (mint: PublicKey, owner: PublicKey) =>
+    (
+      await getOrCreateAssociatedTokenAccount(
+        provider.connection,
+        manager,
+        mint,
+        owner,
+        true,
+        undefined,
+        undefined,
+        TOKEN_2022_PROGRAM_ID,
         ASSOCIATED_TOKEN_PROGRAM_ID
       )
     ).address;
@@ -513,7 +536,7 @@ describe("zynk-mantle", () => {
       manager.publicKey,
       100_000
     );
-    await program.methods
+    const signature = await program.methods
       .execute({
         manager: {
           obligations: [
@@ -537,6 +560,22 @@ describe("zynk-mantle", () => {
       ])
       .signers([manager])
       .rpc();
+    const surplusTransaction = await confirmedTransaction(signature);
+    const surplusEvents = transactionEvents(
+      surplusTransaction.meta!.logMessages || []
+    ).filter((event) => event.name === "fundsTransferred");
+    assert.lengthOf(surplusEvents, 1);
+    assert.deepEqual((surplusEvents[0].data as any).kind, {
+      managerSurplus: {},
+    });
+    assert.isTrue((surplusEvents[0].data as any).mint.equals(approvedMint));
+    assert.equal((surplusEvents[0].data as any).amount.toNumber(), 50_000);
+    assert.isTrue(
+      (surplusEvents[0].data as any).recipient.equals(partnerApprovedAta)
+    );
+    assert.isTrue(
+      (surplusEvents[0].data as any).authority.equals(manager.publicKey)
+    );
 
     const updated = await program.account.mvault.fetch(mvault);
     assert.lengthOf(updated.state, 0);
@@ -651,9 +690,49 @@ describe("zynk-mantle", () => {
     );
 
     // Core-unapproved mint requires no timelock schedule or waiting period.
-    await partnerExecute([unapprovedMint], unapprovedAccounts, false);
+    const withdrawalSignature = await partnerExecute(
+      [unapprovedMint],
+      unapprovedAccounts,
+      false
+    );
+    const withdrawalTransaction = await confirmedTransaction(
+      withdrawalSignature
+    );
+    const withdrawalEvents = transactionEvents(
+      withdrawalTransaction.meta!.logMessages || []
+    ).filter((event) => event.name === "fundsTransferred");
+    assert.lengthOf(withdrawalEvents, 1);
+    assert.deepEqual((withdrawalEvents[0].data as any).kind, {
+      walletWithdrawal: {},
+    });
+    assert.isTrue(
+      (withdrawalEvents[0].data as any).mint.equals(unapprovedMint)
+    );
+    assert.equal((withdrawalEvents[0].data as any).amount.toNumber(), 30_000);
+    assert.isTrue(
+      (withdrawalEvents[0].data as any).recipient.equals(partnerUnapprovedAta)
+    );
+    assert.isTrue(
+      (withdrawalEvents[0].data as any).authority.equals(partner.publicKey)
+    );
     assert.equal(await tokenAmount(partnerUnapprovedAta), 30_000);
     assert.equal(await tokenAmount(mvaultUnapprovedAta), 0);
+
+    // A no-op withdrawal must not produce a zero-value event.
+    const zeroWithdrawalSignature = await partnerExecute(
+      [unapprovedMint],
+      unapprovedAccounts,
+      false
+    );
+    const zeroWithdrawalTransaction = await confirmedTransaction(
+      zeroWithdrawalSignature
+    );
+    assert.lengthOf(
+      transactionEvents(
+        zeroWithdrawalTransaction.meta!.logMessages || []
+      ).filter((event) => event.name === "fundsTransferred"),
+      0
+    );
 
     const after = await program.account.mvault.fetch(mvault);
     assert.equal(
@@ -665,6 +744,85 @@ describe("zynk-mantle", () => {
       Buffer.from(before.lastMerkleRoot)
     );
     assert.deepEqual(after.state, before.state);
+  });
+
+  it("reports the net Token-2022 amount received after transfer fees", async () => {
+    const transferFeeMintKeypair = Keypair.generate();
+    const transferFeeMint = transferFeeMintKeypair.publicKey;
+    const mintSpace = getMintLen([ExtensionType.TransferFeeConfig]);
+    const mintLamports =
+      await provider.connection.getMinimumBalanceForRentExemption(mintSpace);
+    const initializeMintTransaction = new Transaction().add(
+      SystemProgram.createAccount({
+        fromPubkey: manager.publicKey,
+        newAccountPubkey: transferFeeMint,
+        lamports: mintLamports,
+        space: mintSpace,
+        programId: TOKEN_2022_PROGRAM_ID,
+      }),
+      createInitializeTransferFeeConfigInstruction(
+        transferFeeMint,
+        manager.publicKey,
+        manager.publicKey,
+        500,
+        BigInt(50_000),
+        TOKEN_2022_PROGRAM_ID
+      ),
+      createInitializeMintInstruction(
+        transferFeeMint,
+        6,
+        manager.publicKey,
+        null,
+        TOKEN_2022_PROGRAM_ID
+      )
+    );
+    await sendAndConfirmTransaction(
+      provider.connection,
+      initializeMintTransaction,
+      [manager, transferFeeMintKeypair]
+    );
+
+    const mvaultTransferFeeAta = await createToken2022Ata(
+      transferFeeMint,
+      mvault
+    );
+    const partnerTransferFeeAta = await createToken2022Ata(
+      transferFeeMint,
+      partner.publicKey
+    );
+    await mintTo(
+      provider.connection,
+      manager,
+      transferFeeMint,
+      mvaultTransferFeeAta,
+      manager.publicKey,
+      100_000,
+      [],
+      undefined,
+      TOKEN_2022_PROGRAM_ID
+    );
+
+    const signature = await partnerExecute(
+      [transferFeeMint],
+      [
+        readonlyAccount(transferFeeMint),
+        ...writableAccounts([mvaultTransferFeeAta]),
+        readonlyAccount(TOKEN_2022_PROGRAM_ID),
+        ...writableAccounts([partnerTransferFeeAta]),
+      ],
+      false
+    );
+    const transaction = await confirmedTransaction(signature);
+    const withdrawal = transactionEvents(
+      transaction.meta!.logMessages || []
+    ).find((event) => event.name === "fundsTransferred");
+    assert.isDefined(withdrawal);
+    assert.deepEqual((withdrawal!.data as any).kind, { walletWithdrawal: {} });
+    assert.equal((withdrawal!.data as any).amount.toNumber(), 95_000);
+    assert.isTrue(
+      (withdrawal!.data as any).recipient.equals(partnerTransferFeeAta)
+    );
+    assert.equal(await tokenAmount(partnerTransferFeeAta), 95_000);
   });
 
   it("records obligations and the Merkle root with no mvault balance", async () => {
@@ -682,7 +840,7 @@ describe("zynk-mantle", () => {
     assert.deepEqual(Buffer.from(after.lastMerkleRoot), root);
   });
 
-  it("emits effective obligations for entries omitted from the manager input", async () => {
+  it("omits unchanged carried obligations from the Executed event", async () => {
     const { events } = await program.methods
       .execute({
         manager: {
@@ -711,13 +869,7 @@ describe("zynk-mantle", () => {
     const executed = events.find((event) => event.name === "executed");
     assert.isDefined(executed);
     const settlements = (executed!.data as any).settlements;
-    assert.lengthOf(settlements, 1);
-    assert.equal(settlements[0].suffix, suffix);
-    assert.isTrue(settlements[0].mint.equals(approvedMint));
-    assert.equal(settlements[0].obligation.toNumber(), 12_345);
-    assert.equal(settlements[0].transferred.toNumber(), 0);
-    assert.equal(settlements[0].remaining.toNumber(), 12_345);
-    assert.notProperty(settlements[0], "requested");
+    assert.lengthOf(settlements, 0);
   });
 
   it("manager replaces stored obligations and can explicitly clear them", async () => {
@@ -725,11 +877,21 @@ describe("zynk-mantle", () => {
     assert.equal(before.state[0].delta.toNumber(), 12_345);
     const pdvBalanceBefore = await tokenAmount(corePdvAta);
 
+    const expectedSettlementCounts = [1, 1, 0, 1];
     for (const [index, delta] of [7_000, 20_000, 20_000, 0].entries()) {
       const root = createHash("sha256")
         .update(`replacement-${index}-${delta}`)
         .digest();
-      await managerExecute(delta, root);
+      const signature = await managerExecute(delta, root);
+      const transaction = await confirmedTransaction(signature);
+      const executed = transactionEvents(
+        transaction.meta!.logMessages || []
+      ).find((event) => event.name === "executed");
+      assert.isDefined(executed);
+      assert.lengthOf(
+        (executed!.data as any).settlements,
+        expectedSettlementCounts[index]
+      );
 
       const after = await program.account.mvault.fetch(mvault);
       if (delta === 0) {

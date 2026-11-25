@@ -189,12 +189,21 @@ pub struct TimelockRevoked {
     pub authority: Pubkey,
 }
 
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq)]
+pub enum TransferKind {
+    WalletWithdrawal,
+    ManagerSurplus,
+}
+
 #[event]
-pub struct WalletFundsWithdrawn {
+pub struct FundsTransferred {
     pub partner_id: String,
+    pub kind: TransferKind,
     pub mint: Pubkey,
+    /// Net amount credited to the destination token account.
     pub amount: u64,
     pub authority: Pubkey,
+    /// Destination token account address.
     pub recipient: Pubkey,
 }
 
