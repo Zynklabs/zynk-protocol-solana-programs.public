@@ -1,9 +1,5 @@
 use anchor_lang::prelude::*;
 
-use crate::{
-    SUFFIX_UPDATE_REQUEST_SEED, TIMELOCK_DURATION_UPDATE_REQUEST_SEED, WALLET_UPDATE_REQUEST_SEED,
-};
-
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq)]
 pub struct Obligation {
     /// Can be "" for alm PDVs and "::<xxx>" for other PDVs
@@ -11,23 +7,6 @@ pub struct Obligation {
     /// Raw base units of `mint`, not a USD or UI-scaled amount.
     pub delta: u64,
     pub mint: Pubkey,
-}
-
-#[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq)]
-pub enum MvaultUpdate {
-    WhitelistedWallets(Vec<Pubkey>),
-    AllowedSuffixes(Vec<String>),
-    TimelockDuration(i64),
-}
-
-impl MvaultUpdate {
-    pub fn request_seed(&self) -> &'static [u8] {
-        match self {
-            Self::WhitelistedWallets(_) => WALLET_UPDATE_REQUEST_SEED,
-            Self::AllowedSuffixes(_) => SUFFIX_UPDATE_REQUEST_SEED,
-            Self::TimelockDuration(_) => TIMELOCK_DURATION_UPDATE_REQUEST_SEED,
-        }
-    }
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq)]
@@ -44,6 +23,7 @@ pub enum ExecutePlan {
 
 #[account]
 pub struct Mvault {
+    pub admin: Pubkey,
     pub whitelisted_wallets: Vec<Pubkey>,
     pub allowed_suffixes: Vec<String>,
     /// Delay in seconds before a partner can execute against Core-whitelisted mints.
@@ -59,7 +39,8 @@ impl Mvault {
         allowed_suffixes: &[String],
         state: &[Obligation],
     ) -> usize {
-        8 + 4
+        8 + 32 // admin
+            + 4
             + whitelisted_wallets.len() * 32
             + 4
             + allowed_suffixes
@@ -82,18 +63,6 @@ impl Mvault {
 
     pub fn space_for_suffixes(&self, suffixes: &[String]) -> usize {
         Self::space_for(&self.whitelisted_wallets, suffixes, &self.state)
-    }
-
-    pub fn space_for_update(&self, update: &MvaultUpdate) -> usize {
-        match update {
-            MvaultUpdate::WhitelistedWallets(wallets) => self.space_for_wallets(wallets),
-            MvaultUpdate::AllowedSuffixes(suffixes) => self.space_for_suffixes(suffixes),
-            MvaultUpdate::TimelockDuration(_) => Self::space_for(
-                &self.whitelisted_wallets,
-                &self.allowed_suffixes,
-                &self.state,
-            ),
-        }
     }
 
     pub fn space_for_plan(&self, plan: &ExecutePlan) -> usize {
@@ -135,29 +104,15 @@ impl Timelock {
 }
 
 #[account]
-pub struct Request {
-    pub requested_by_admin: bool,
-    pub update: MvaultUpdate,
+pub struct AdminChangeRequest {
+    pub new_admin: Pubkey,
+    pub eta: i64,
+    pub req_by: Pubkey,
+    pub ack_by: Option<Pubkey>,
 }
 
-impl Request {
-    pub fn space_for_wallets(wallet_count: usize) -> usize {
-        8 + 1 + 1 + 4 + wallet_count * 32
-    }
-
-    pub fn space_for_suffixes(suffixes: &[String]) -> usize {
-        8 + 1
-            + 1
-            + 4
-            + suffixes
-                .iter()
-                .map(|suffix| 4 + suffix.len())
-                .sum::<usize>()
-    }
-
-    pub const fn space_for_timelock_duration() -> usize {
-        8 + 1 + 1 + 8
-    }
+impl AdminChangeRequest {
+    pub const SPACE: usize = 8 + 32 + 8 + 32 + 1 + 32;
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq)]
@@ -208,15 +163,25 @@ pub struct FundsTransferred {
 }
 
 #[event]
-pub struct UpdateRequested {
+pub struct AdminChangeRequested {
     pub request: Pubkey,
-    pub requested_by_admin: bool,
-    pub signer: Pubkey,
+    pub new_admin: Pubkey,
+    pub req_by: Pubkey,
+    pub eta: i64,
 }
 
 #[event]
-pub struct UpdateRequestResolved {
+pub struct AdminChangeAcknowledged {
     pub request: Pubkey,
-    pub executed: bool,
-    pub signer: Pubkey,
+    pub authority: Pubkey,
+}
+
+#[event]
+pub struct AdminChangeExecuted {
+    pub request: Pubkey,
+    pub previous_admin: Pubkey,
+    pub new_admin: Pubkey,
+    pub executor: Pubkey,
+    pub ack_by: Option<Pubkey>,
+    pub timestamp: i64,
 }

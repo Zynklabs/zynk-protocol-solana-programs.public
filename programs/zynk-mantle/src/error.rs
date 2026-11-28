@@ -24,8 +24,12 @@ pub enum MantleError {
     InvalidSurplusRecipient,
     #[msg("No timelock has been scheduled")]
     TimelockNotScheduled,
-    #[msg("Request contents do not match the expected hash")]
-    RequestHashMismatch,
+    #[msg("Mvault admin must not be the zero address")]
+    InvalidAdmin,
+    #[msg("Admin change timelock has not elapsed and is not acknowledged")]
+    AdminChangeNotReady,
+    #[msg("Admin change request has already been acknowledged")]
+    AdminChangeAlreadyAcknowledged,
     #[msg("Merkle root must differ from the previous manager execution")]
     DuplicateMerkleRoot,
 }

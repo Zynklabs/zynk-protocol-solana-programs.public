@@ -64,6 +64,10 @@ describe("zynk-mantle", () => {
     [Buffer.from("config")],
     core.programId
   );
+  const [adminChangeRequest] = PublicKey.findProgramAddressSync(
+    [Buffer.from("admin_change")],
+    program.programId
+  );
   let approvedMint: PublicKey;
   let unapprovedMint: PublicKey;
   let mvaultApprovedAta: PublicKey;
@@ -77,52 +81,71 @@ describe("zynk-mantle", () => {
       (await provider.connection.getTokenAccountBalance(account)).value.amount
     );
 
-  const requestPda = (kind: "wallets" | "suffixes" | "timelock_duration") =>
-    PublicKey.findProgramAddressSync(
-      [Buffer.from("request"), Buffer.from(kind)],
-      program.programId
-    )[0];
-  const requestTimelockDurationUpdate = (
+  const updateWhitelistedWallets = (
+    wallets: PublicKey[],
+    caller = ADMIN_KEYPAIR
+  ) =>
+    program.methods
+      .updateWhitelistedWallets(wallets)
+      .accounts({
+        mvault,
+        admin: caller.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([caller])
+      .rpc();
+  const updateAllowedSuffixes = (suffixes: string[], caller = ADMIN_KEYPAIR) =>
+    program.methods
+      .updateAllowedSuffixes(suffixes)
+      .accounts({
+        mvault,
+        admin: caller.publicKey,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .signers([caller])
+      .rpc();
+  const updateTimelockDuration = (
     duration: anchor.BN,
     caller = ADMIN_KEYPAIR
   ) =>
     program.methods
       .updateTimelockDuration(duration)
+      .accounts({ mvault, admin: caller.publicKey } as any)
+      .signers([caller])
+      .rpc();
+  const requestAdminChange = (newAdmin: PublicKey, caller = manager) =>
+    program.methods
+      .requestAdminChange(newAdmin)
       .accounts({
         config,
         mvault,
-        request: requestPda("timelock_duration"),
+        adminChangeRequest,
         authority: caller.publicKey,
         systemProgram: SystemProgram.programId,
       } as any)
       .signers([caller])
       .rpc();
-  const requestContentHash = async (request: PublicKey) => {
-    const accountInfo = await provider.connection.getAccountInfo(request);
-    assert.isNotNull(accountInfo);
-    return createHash("sha256")
-      .update("zynk-mantle-request-v1")
-      .update(accountInfo!.data)
-      .digest();
-  };
-  const resolveRequest = async (
-    request: PublicKey,
-    resolver: anchor.web3.Keypair = partner,
-    expectedHash?: Buffer
-  ) => {
-    const requestHash = expectedHash ?? (await requestContentHash(request));
-    return program.methods
-      .resolveRequest([...requestHash])
+  const acknowledgeAdminChange = (caller: anchor.web3.Keypair) =>
+    program.methods
+      .acknowledgeAdminChange()
       .accounts({
-        request,
-        mvault,
         config,
-        authority: resolver.publicKey,
-        systemProgram: SystemProgram.programId,
+        adminChangeRequest,
+        authority: caller.publicKey,
       } as any)
-      .signers([resolver])
+      .signers([caller])
       .rpc();
-  };
+  const executeAdminChange = (caller: anchor.web3.Keypair) =>
+    program.methods
+      .executeAdminChange()
+      .accounts({
+        config,
+        mvault,
+        adminChangeRequest,
+        authority: caller.publicKey,
+      } as any)
+      .signers([caller])
+      .rpc();
   const [timelockPda] = PublicKey.findProgramAddressSync(
     [Buffer.from("timelock")],
     program.programId
@@ -451,6 +474,7 @@ describe("zynk-mantle", () => {
       () =>
         program.methods
           .initialize(
+            ADMIN_KEYPAIR.publicKey,
             [partner.publicKey],
             [suffix],
             new anchor.BN(PARTNER_EXECUTION_TIMELOCK_SECONDS)
@@ -469,7 +493,32 @@ describe("zynk-mantle", () => {
     await expectRefusal(
       () =>
         program.methods
-          .initialize([partner.publicKey], [suffix], new anchor.BN(-1))
+          .initialize(
+            new PublicKey(new Uint8Array(32)),
+            [partner.publicKey],
+            [suffix],
+            new anchor.BN(PARTNER_EXECUTION_TIMELOCK_SECONDS)
+          )
+          .accounts({
+            mvault,
+            config,
+            manager: manager.publicKey,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([manager])
+          .rpc(),
+      /InvalidAdmin/
+    );
+
+    await expectRefusal(
+      () =>
+        program.methods
+          .initialize(
+            ADMIN_KEYPAIR.publicKey,
+            [partner.publicKey],
+            [suffix],
+            new anchor.BN(-1)
+          )
           .accounts({
             mvault,
             config,
@@ -483,6 +532,7 @@ describe("zynk-mantle", () => {
 
     await program.methods
       .initialize(
+        ADMIN_KEYPAIR.publicKey,
         [partner.publicKey],
         [suffix],
         new anchor.BN(PARTNER_EXECUTION_TIMELOCK_SECONDS)
@@ -498,6 +548,7 @@ describe("zynk-mantle", () => {
 
     const initial = await program.account.mvault.fetch(mvault);
 
+    assert.isTrue(initial.admin.equals(ADMIN_KEYPAIR.publicKey));
     assert.deepEqual(initial.allowedSuffixes, [suffix]);
     assert.equal(initial.allowedSuffixes[0], "");
     assert.equal(initial.state.length, 0);
@@ -930,21 +981,6 @@ describe("zynk-mantle", () => {
   });
 
   it("lets the manager clear stored obligations for delisted suffixes", async () => {
-    const suffixRequest = requestPda("suffixes");
-    const requestSuffixUpdate = async (suffixes: string[]) => {
-      await program.methods
-        .updateAllowedSuffixes(suffixes)
-        .accounts({
-          config,
-          mvault,
-          request: suffixRequest,
-          authority: ADMIN_KEYPAIR.publicKey,
-          systemProgram: SystemProgram.programId,
-        } as any)
-        .signers([ADMIN_KEYPAIR])
-        .rpc();
-      await resolveRequest(suffixRequest);
-    };
     const executeObligation = (
       targetSuffix: string,
       delta: number,
@@ -966,7 +1002,7 @@ describe("zynk-mantle", () => {
       7_500,
       createHash("sha256").update("delisted-suffix-obligation").digest()
     );
-    await requestSuffixUpdate(["fees"]);
+    await updateAllowedSuffixes(["fees"]);
 
     const delisted = await program.account.mvault.fetch(mvault);
     assert.deepEqual(delisted.allowedSuffixes, ["fees"]);
@@ -992,7 +1028,7 @@ describe("zynk-mantle", () => {
     assert.deepEqual(cleared.allowedSuffixes, ["fees"]);
     assert.lengthOf(cleared.state, 0);
 
-    await requestSuffixUpdate([suffix]);
+    await updateAllowedSuffixes([suffix]);
   });
 
   it("removes settled pairs and keeps manager state bounded", async () => {
@@ -1000,23 +1036,7 @@ describe("zynk-mantle", () => {
       { length: 16 },
       (_, index) => `settled-${index}`
     );
-    const suffixRequest = requestPda("suffixes");
-    const setAllowedSuffixes = async (suffixes: string[]) => {
-      await program.methods
-        .updateAllowedSuffixes(suffixes)
-        .accounts({
-          config,
-          mvault,
-          request: suffixRequest,
-          authority: ADMIN_KEYPAIR.publicKey,
-          systemProgram: SystemProgram.programId,
-        } as any)
-        .signers([ADMIN_KEYPAIR])
-        .rpc();
-      await resolveRequest(suffixRequest);
-    };
-
-    await setAllowedSuffixes(pairSuffixes);
+    await updateAllowedSuffixes(pairSuffixes);
     const pdvAccounts: PublicKey[] = [];
     for (const pairSuffix of pairSuffixes) {
       const corePartnerKey = derivedCorePartnerKey(PARTNER_ID, pairSuffix);
@@ -1199,7 +1219,7 @@ describe("zynk-mantle", () => {
       allocatedSize
     );
 
-    await setAllowedSuffixes([suffix]);
+    await updateAllowedSuffixes([suffix]);
   });
 
   it("requires the writable canonical timelock even when it is uninitialized and there is no settlement", async () => {
@@ -1680,240 +1700,135 @@ describe("zynk-mantle", () => {
       .rpc();
   });
 
-  it("lets the Core admin request a timelock duration change for wallet approval", async () => {
-    const request = requestPda("timelock_duration");
+  it("lets the Mvault admin update configuration directly", async () => {
     const originalDuration = (await program.account.mvault.fetch(mvault))
       .timelockDuration;
     const updatedDuration = originalDuration.clone().addn(5);
 
     await expectRefusal(
-      () => requestTimelockDurationUpdate(updatedDuration, partner),
+      () => updateTimelockDuration(updatedDuration, partner),
       /Unauthorized/
     );
     await expectRefusal(
-      () => requestTimelockDurationUpdate(new anchor.BN(-1)),
+      () => updateTimelockDuration(new anchor.BN(-1)),
       /InvalidTimelockDuration/
     );
-    assert.isNull(await provider.connection.getAccountInfo(request));
 
-    await requestTimelockDurationUpdate(updatedDuration);
-    const pendingRequest = await program.account.request.fetch(request);
-    assert.isTrue(pendingRequest.requestedByAdmin);
-
-    await expectRefusal(() => resolveRequest(request, manager), /Unauthorized/);
-    assert.equal(
-      (await program.account.mvault.fetch(mvault)).timelockDuration.toString(),
-      originalDuration.toString()
-    );
-
-    await resolveRequest(request, partner);
+    await updateTimelockDuration(updatedDuration);
     assert.equal(
       (await program.account.mvault.fetch(mvault)).timelockDuration.toString(),
       updatedDuration.toString()
     );
+    await updateTimelockDuration(originalDuration);
 
-    await requestTimelockDurationUpdate(originalDuration);
-    await resolveRequest(request, partner);
-    assert.equal(
-      (await program.account.mvault.fetch(mvault)).timelockDuration.toString(),
-      originalDuration.toString()
-    );
-  });
-
-  it("rejects approval when a request is replaced at the same PDA", async () => {
-    const walletRequest = requestPda("wallets");
-    const walletsBefore = (await program.account.mvault.fetch(mvault))
-      .whitelistedWallets;
-
-    await program.methods
-      .updateWhitelistedWallets([partner.publicKey, partner2.publicKey])
-      .accounts({
-        config,
-        mvault,
-        request: walletRequest,
-        authority: ADMIN_KEYPAIR.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([ADMIN_KEYPAIR])
-      .rpc();
-    const reviewedHash = await requestContentHash(walletRequest);
-
-    const revokeInstruction = await program.methods
-      .revokeRequest()
-      .accounts({
-        request: walletRequest,
-        mvault,
-        config,
-        admin: ADMIN_KEYPAIR.publicKey,
-      } as any)
-      .instruction();
-    const replacementInstruction = await program.methods
-      .updateWhitelistedWallets([partner.publicKey, manager.publicKey])
-      .accounts({
-        config,
-        mvault,
-        request: walletRequest,
-        authority: ADMIN_KEYPAIR.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .instruction();
-    await provider.sendAndConfirm(
-      new anchor.web3.Transaction().add(
-        revokeInstruction,
-        replacementInstruction
-      ),
-      [ADMIN_KEYPAIR]
-    );
-
-    assert.notDeepEqual(await requestContentHash(walletRequest), reviewedHash);
     await expectRefusal(
-      () => resolveRequest(walletRequest, partner, reviewedHash),
-      /RequestHashMismatch/
-    );
-    assert.deepEqual(
-      (await program.account.mvault.fetch(mvault)).whitelistedWallets,
-      walletsBefore
-    );
-
-    await program.methods
-      .revokeRequest()
-      .accounts({
-        request: walletRequest,
-        mvault,
-        config,
-        admin: ADMIN_KEYPAIR.publicKey,
-      } as any)
-      .signers([ADMIN_KEYPAIR])
-      .rpc();
-    assert.isNull(await provider.connection.getAccountInfo(walletRequest));
-  });
-
-  it("requires opposite signer sets for requests and limits revocation to the Core admin", async () => {
-    const adminRequest = requestPda("suffixes");
-    await expectRefusal(
-      () =>
-        program.methods
-          .updateAllowedSuffixes([suffix, "fees"])
-          .accounts({
-            config,
-            mvault,
-            request: adminRequest,
-            authority: manager.publicKey,
-            systemProgram: SystemProgram.programId,
-          } as any)
-          .signers([manager])
-          .rpc(),
+      () => updateAllowedSuffixes([suffix, "fees"], partner),
       /Unauthorized/
     );
-    await program.methods
-      .updateAllowedSuffixes([suffix, "fees"])
-      .accounts({
-        config,
-        mvault,
-        request: adminRequest,
-        authority: ADMIN_KEYPAIR.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([ADMIN_KEYPAIR])
-      .rpc();
-
-    await expectRefusal(
-      () => resolveRequest(adminRequest, manager),
-      /Unauthorized/
-    );
-
-    await resolveRequest(adminRequest);
+    await updateAllowedSuffixes([suffix, "fees"]);
     assert.deepEqual(
       (await program.account.mvault.fetch(mvault)).allowedSuffixes,
       [suffix, "fees"]
     );
+    await updateAllowedSuffixes([suffix]);
 
-    const walletRequest = requestPda("wallets");
-    await program.methods
-      .updateWhitelistedWallets([partner.publicKey, partner2.publicKey])
-      .accounts({
-        config,
-        mvault,
-        request: walletRequest,
-        authority: partner.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([partner])
-      .rpc();
-    await resolveRequest(walletRequest, ADMIN_KEYPAIR);
-
-    const revokeRequest = requestPda("suffixes");
-    await program.methods
-      .updateAllowedSuffixes([suffix])
-      .accounts({
-        config,
-        mvault,
-        request: revokeRequest,
-        authority: partner.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([partner])
-      .rpc();
+    const originalWallets = (await program.account.mvault.fetch(mvault))
+      .whitelistedWallets;
     await expectRefusal(
-      () =>
-        program.methods
-          .revokeRequest()
-          .accounts({
-            request: revokeRequest,
-            mvault,
-            config,
-            admin: manager.publicKey,
-          } as any)
-          .signers([manager])
-          .rpc(),
+      () => updateWhitelistedWallets([partner.publicKey], partner2),
       /Unauthorized/
     );
-    await program.methods
-      .revokeRequest()
-      .accounts({
-        request: revokeRequest,
-        mvault,
-        config,
-        admin: ADMIN_KEYPAIR.publicKey,
-      } as any)
-      .signers([ADMIN_KEYPAIR])
-      .rpc();
-    assert.isNull(await provider.connection.getAccountInfo(revokeRequest));
-
-    const addManagerWalletRequest = requestPda("wallets");
-    await program.methods
-      .updateWhitelistedWallets([partner.publicKey, manager.publicKey])
-      .accounts({
-        config,
-        mvault,
-        request: addManagerWalletRequest,
-        authority: ADMIN_KEYPAIR.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([ADMIN_KEYPAIR])
-      .rpc();
-    await resolveRequest(addManagerWalletRequest);
-
-    const removeExecutorRequest = requestPda("wallets");
-    await program.methods
-      .updateWhitelistedWallets([partner2.publicKey])
-      .accounts({
-        config,
-        mvault,
-        request: removeExecutorRequest,
-        authority: ADMIN_KEYPAIR.publicKey,
-        systemProgram: SystemProgram.programId,
-      } as any)
-      .signers([ADMIN_KEYPAIR])
-      .rpc();
-    await expectRefusal(
-      () => resolveRequest(removeExecutorRequest, ADMIN_KEYPAIR),
-      /Unauthorized/
-    );
-    await resolveRequest(removeExecutorRequest);
+    await updateWhitelistedWallets([partner.publicKey, partner2.publicKey]);
     assert.deepEqual(
       (await program.account.mvault.fetch(mvault)).whitelistedWallets,
-      [partner2.publicKey]
+      [partner.publicKey, partner2.publicKey]
+    );
+    await updateWhitelistedWallets(originalWallets);
+  });
+
+  it("requires a 24-hour admin-change request unless acknowledged", async () => {
+    const originalAdmin = (await program.account.mvault.fetch(mvault)).admin;
+    const nextAdmin = partner2.publicKey;
+
+    await expectRefusal(
+      () => requestAdminChange(new PublicKey(new Uint8Array(32))),
+      /InvalidAdmin/
+    );
+    await expectRefusal(
+      () => requestAdminChange(nextAdmin, partner),
+      /Unauthorized/
+    );
+
+    await requestAdminChange(nextAdmin);
+    let request = await program.account.adminChangeRequest.fetch(
+      adminChangeRequest
+    );
+    assert.isTrue(request.newAdmin.equals(nextAdmin));
+    assert.isTrue(request.reqBy.equals(manager.publicKey));
+    assert.isNull(request.ackBy);
+    const now = Math.floor(Date.now() / 1000);
+    assert.isAbove(request.eta.toNumber(), now + 23 * 60 * 60);
+    assert.isBelow(request.eta.toNumber(), now + 25 * 60 * 60);
+
+    await expectRefusal(() => acknowledgeAdminChange(manager), /Unauthorized/);
+    await expectRefusal(() => acknowledgeAdminChange(partner), /Unauthorized/);
+    await expectRefusal(
+      () => executeAdminChange(ADMIN_KEYPAIR),
+      /AdminChangeNotReady/
+    );
+
+    await acknowledgeAdminChange(GUARDIAN_KEYPAIR);
+    request = await program.account.adminChangeRequest.fetch(
+      adminChangeRequest
+    );
+    assert.isTrue(request.ackBy.equals(GUARDIAN_KEYPAIR.publicKey));
+    await expectRefusal(
+      () => acknowledgeAdminChange(ADMIN_KEYPAIR),
+      /AdminChangeAlreadyAcknowledged/
+    );
+    await expectRefusal(() => executeAdminChange(manager), /Unauthorized/);
+
+    await executeAdminChange(ADMIN_KEYPAIR);
+    assert.isNull(
+      await program.account.adminChangeRequest.fetchNullable(adminChangeRequest)
+    );
+    assert.isTrue(
+      (await program.account.mvault.fetch(mvault)).admin.equals(nextAdmin)
+    );
+
+    await requestAdminChange(partner.publicKey);
+    await acknowledgeAdminChange(ADMIN_KEYPAIR);
+    await expectRefusal(
+      () => executeAdminChange(ADMIN_KEYPAIR),
+      /Unauthorized/
+    );
+    await executeAdminChange(partner2);
+    assert.isTrue(
+      (await program.account.mvault.fetch(mvault)).admin.equals(
+        partner.publicKey
+      )
+    );
+
+    await requestAdminChange(originalAdmin);
+    await acknowledgeAdminChange(GUARDIAN_KEYPAIR);
+    await executeAdminChange(ADMIN_KEYPAIR);
+    assert.isTrue(
+      (await program.account.mvault.fetch(mvault)).admin.equals(originalAdmin)
+    );
+
+    await requestAdminChange(nextAdmin);
+    await acknowledgeAdminChange(GUARDIAN_KEYPAIR);
+    await executeAdminChange(ADMIN_KEYPAIR);
+
+    await requestAdminChange(originalAdmin, partner2);
+    request = await program.account.adminChangeRequest.fetch(
+      adminChangeRequest
+    );
+    assert.isTrue(request.reqBy.equals(partner2.publicKey));
+    await acknowledgeAdminChange(GUARDIAN_KEYPAIR);
+    await executeAdminChange(ADMIN_KEYPAIR);
+    assert.isTrue(
+      (await program.account.mvault.fetch(mvault)).admin.equals(originalAdmin)
     );
   });
 });

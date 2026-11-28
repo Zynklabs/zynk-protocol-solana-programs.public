@@ -1,13 +1,15 @@
 # Zynk Mantle Mvault
 
-Each partner deployment owns one Mantle account at PDA seed `[b"mvault"]`. This Mvault account holds the program configuration and is also the authority for its token accounts. Initialization and manager-mode execution use the Zynk Core manager. Configuration requests use the Core admin and the configured partner-wallet set.
+Each partner deployment owns one Mantle account at PDA seed `[b"mvault"]`. This Mvault account holds the program configuration and is also the authority for its token accounts. Initialization and manager-mode execution use the Zynk Core manager. The Mvault stores a local `admin` that directly controls its configuration; changing it requires a manager request and approval through Core's timelock authorities.
 
 ## Mvault data
 
 The Mvault stores:
 
+- `admin: Pubkey`
 - `whitelisted_wallets: Vec<Pubkey>`
 - `allowed_suffixes: Vec<String>`
+- `timelock_duration: i64`
 - `last_executed_at: i64`
 - `last_merkle_root: [u8; 32]`
 - `state: Vec<Obligation>`
@@ -16,11 +18,11 @@ The Mvault stores:
 
 `state` lives directly in the Mvault and starts empty. Each `Obligation` records the unpaid amount for one suffix and mint. `delta` is the raw base-unit amount for its mint, not USD or a UI-scaled amount; for a six-decimal mint, 1.5 tokens is `1_500_000` base units. Pairs are removed from `state` once their remaining amount reaches zero.
 
-## Requests
+## Configuration authority
 
-`update_whitelisted_wallets`, `update_allowed_suffixes`, and `update_timelock_duration` create fixed request PDAs using `[b"request", b"wallets"]`, `[b"request", b"suffixes"]`, and `[b"request", b"timelock_duration"]`, respectively. This allows one pending request of each type at a time; closing a resolved or revoked request makes that PDA reusable. Timelock-duration changes can only be requested by the Core admin and must be nonnegative.
+At initialization, the Core manager supplies the initial `admin` address. That Mvault admin directly calls `update_whitelisted_wallets`, `update_allowed_suffixes`, and `update_timelock_duration`; the duration must be nonnegative. Wallet and suffix updates reallocate the Mvault when needed and do not shrink its allocated account size.
 
-Wallet and suffix requests may be created by either the Core admin or a whitelisted wallet. Only the opposite signer set may call `resolve_request`: a whitelisted non-admin wallet resolves an admin request, and the Core admin resolves a wallet request. Only the Core admin may call `revoke_request`. Resolution takes the request PDA and a 32-byte expected content hash, computed as `SHA-256(b"zynk-mantle-request-v1" || raw_request_account_data)`. The account data commits to both who requested the change and the proposed update, so replacing a request at the same PDA invalidates a previously computed approval hash.
+To change the Mvault admin, either Core's manager or the current Mvault admin calls `request_admin_change` with the proposed nonzero address. The single pending request is stored in its Mantle PDA with a 24-hour ETA. Either the Core admin or guardian may call `acknowledge_admin_change`; an acknowledgment permits execution before the ETA. The signer who requested or acknowledged the change cannot execute it. After the ETA or an acknowledgment, either the current Mvault admin or Core admin may call `execute_admin_change`; execution updates the Mvault admin and closes the request PDA. This keeps routine partner configuration local to the Mvault while requiring separate approval for admin rotation.
 
 ## `execute`
 

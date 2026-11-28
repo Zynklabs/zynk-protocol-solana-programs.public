@@ -4,7 +4,12 @@ use zynk_core::program::ZynkCore;
 use crate::*;
 
 #[derive(Accounts)]
-#[instruction(whitelisted_wallets: Vec<Pubkey>, allowed_suffixes: Vec<String>, timelock_duration: i64)]
+#[instruction(
+    admin: Pubkey,
+    whitelisted_wallets: Vec<Pubkey>,
+    allowed_suffixes: Vec<String>,
+    timelock_duration: i64
+)]
 pub struct Initialize<'info> {
     #[account(
         init,
@@ -70,54 +75,58 @@ pub struct RevokeTimelock<'info> {
 
 #[derive(Accounts)]
 #[instruction(wallets: Vec<Pubkey>)]
-pub struct RequestWalletUpdate<'info> {
-    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
-    pub config: Account<'info, zynk_core::Config>,
-
-    #[account(seeds = [MVAULT_SEED], bump)]
+pub struct UpdateWhitelistedWallets<'info> {
+    #[account(
+        mut,
+        seeds = [MVAULT_SEED],
+        bump,
+        realloc = mvault
+            .space_for_wallets(&wallets)
+            .max(mvault.to_account_info().data_len()),
+        realloc::payer = admin,
+        realloc::zero = false
+    )]
     pub mvault: Account<'info, Mvault>,
 
-    #[account(
-        init,
-        payer = authority,
-        space = Request::space_for_wallets(wallets.len()),
-        seeds = [REQUEST_SEED, WALLET_UPDATE_REQUEST_SEED],
-        bump
-    )]
-    pub request: Account<'info, Request>,
-
-    #[account(mut)]
-    pub authority: Signer<'info>,
-
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct RequestTimelockDurationUpdate<'info> {
-    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
-    pub config: Account<'info, zynk_core::Config>,
-
-    #[account(seeds = [MVAULT_SEED], bump)]
-    pub mvault: Account<'info, Mvault>,
-
-    #[account(
-        init,
-        payer = authority,
-        space = Request::space_for_timelock_duration(),
-        seeds = [REQUEST_SEED, TIMELOCK_DURATION_UPDATE_REQUEST_SEED],
-        bump
-    )]
-    pub request: Account<'info, Request>,
-
-    #[account(mut, constraint = authority.key() == config.admin @ zynk_core::CoreError::Unauthorized)]
-    pub authority: Signer<'info>,
+    #[account(mut, constraint = admin.key() == mvault.admin @ zynk_core::CoreError::Unauthorized)]
+    pub admin: Signer<'info>,
 
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
 #[instruction(suffixes: Vec<String>)]
-pub struct RequestSuffixUpdate<'info> {
+pub struct UpdateAllowedSuffixes<'info> {
+    #[account(
+        mut,
+        seeds = [MVAULT_SEED],
+        bump,
+        realloc = mvault
+            .space_for_suffixes(&suffixes)
+            .max(mvault.to_account_info().data_len()),
+        realloc::payer = admin,
+        realloc::zero = false
+    )]
+    pub mvault: Account<'info, Mvault>,
+
+    #[account(mut, constraint = admin.key() == mvault.admin @ zynk_core::CoreError::Unauthorized)]
+    pub admin: Signer<'info>,
+
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateTimelockDuration<'info> {
+    #[account(mut, seeds = [MVAULT_SEED], bump)]
+    pub mvault: Account<'info, Mvault>,
+
+    #[account(constraint = admin.key() == mvault.admin @ zynk_core::CoreError::Unauthorized)]
+    pub admin: Signer<'info>,
+}
+
+#[derive(Accounts)]
+#[instruction(new_admin: Pubkey)]
+pub struct RequestAdminChange<'info> {
     #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
     pub config: Account<'info, zynk_core::Config>,
 
@@ -127,65 +136,59 @@ pub struct RequestSuffixUpdate<'info> {
     #[account(
         init,
         payer = authority,
-        space = Request::space_for_suffixes(&suffixes),
-        seeds = [REQUEST_SEED, SUFFIX_UPDATE_REQUEST_SEED],
+        space = AdminChangeRequest::SPACE,
+        seeds = [ADMIN_CHANGE_REQUEST_SEED],
         bump
     )]
-    pub request: Account<'info, Request>,
+    pub admin_change_request: Account<'info, AdminChangeRequest>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = authority.key() == config.manager || authority.key() == mvault.admin
+            @ zynk_core::CoreError::Unauthorized
+    )]
     pub authority: Signer<'info>,
 
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
-pub struct ResolveRequest<'info> {
+pub struct AcknowledgeAdminChange<'info> {
+    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
+    pub config: Account<'info, zynk_core::Config>,
+
+    #[account(mut, seeds = [ADMIN_CHANGE_REQUEST_SEED], bump)]
+    pub admin_change_request: Account<'info, AdminChangeRequest>,
+
+    #[account(
+        constraint = authority.key() == config.admin || authority.key() == config.guardian
+            @ zynk_core::CoreError::Unauthorized
+    )]
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct ExecuteAdminChange<'info> {
+    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
+    pub config: Account<'info, zynk_core::Config>,
+
+    #[account(mut, seeds = [MVAULT_SEED], bump)]
+    pub mvault: Account<'info, Mvault>,
+
     #[account(
         mut,
-        seeds = [REQUEST_SEED, request.update.request_seed()],
+        seeds = [ADMIN_CHANGE_REQUEST_SEED],
         bump,
         close = authority
     )]
-    pub request: Account<'info, Request>,
+    pub admin_change_request: Account<'info, AdminChangeRequest>,
 
     #[account(
         mut,
-        seeds = [MVAULT_SEED],
-        bump,
-        realloc = mvault.space_for_update(&request.update),
-        realloc::payer = authority,
-        realloc::zero = false
+        constraint = authority.key() == mvault.admin || authority.key() == config.admin
+            @ zynk_core::CoreError::Unauthorized
     )]
-    pub mvault: Account<'info, Mvault>,
-
-    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
-    pub config: Account<'info, zynk_core::Config>,
-
-    #[account(mut)]
     pub authority: Signer<'info>,
-
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct RevokeRequest<'info> {
-    #[account(
-        mut,
-        seeds = [REQUEST_SEED, request.update.request_seed()],
-        bump,
-        close = admin
-    )]
-    pub request: Account<'info, Request>,
-
-    #[account(seeds = [MVAULT_SEED], bump)]
-    pub mvault: Account<'info, Mvault>,
-
-    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
-    pub config: Account<'info, zynk_core::Config>,
-
-    #[account(mut, constraint = admin.key() == config.admin @ zynk_core::CoreError::Unauthorized)]
-    pub admin: Signer<'info>,
 }
 
 #[derive(Accounts)]
