@@ -15,7 +15,7 @@ pub use error::*;
 pub use state::*;
 pub use utils::*;
 
-declare_id!("DJNXQqtT7yPCc3CoU4frBiecCxwdM7Yzw1K5HQSZof6m");
+declare_id!("ZYNKs1uyFYxtLLATHVymkMf4xCzCyBcc9XN7wmJKNKh");
 
 #[program]
 pub mod zynk_mantle {
