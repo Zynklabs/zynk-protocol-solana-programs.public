@@ -163,8 +163,30 @@ pub struct FundsTransferred {
 }
 
 #[event]
+pub struct WhitelistedWalletsUpdated {
+    pub authority: Pubkey,
+    pub previous_wallets: Vec<Pubkey>,
+    pub new_wallets: Vec<Pubkey>,
+}
+
+#[event]
+pub struct AllowedSuffixesUpdated {
+    pub authority: Pubkey,
+    pub previous_suffixes: Vec<String>,
+    pub new_suffixes: Vec<String>,
+}
+
+#[event]
+pub struct TimelockDurationUpdated {
+    pub authority: Pubkey,
+    pub previous_duration: i64,
+    pub new_duration: i64,
+}
+
+#[event]
 pub struct AdminChangeRequested {
     pub request: Pubkey,
+    pub previous_admin: Pubkey,
     pub new_admin: Pubkey,
     pub req_by: Pubkey,
     pub eta: i64,
@@ -189,5 +211,7 @@ pub struct AdminChangeExecuted {
 #[event]
 pub struct AdminChangeCancelled {
     pub request: Pubkey,
+    pub previous_admin: Pubkey,
+    pub new_admin: Pubkey,
     pub authority: Pubkey,
 }
