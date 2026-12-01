@@ -146,6 +146,17 @@ describe("zynk-mantle", () => {
       } as any)
       .signers([caller])
       .rpc();
+  const cancelAdminChange = (caller: anchor.web3.Keypair) =>
+    program.methods
+      .cancelAdminChange()
+      .accounts({
+        config,
+        mvault,
+        adminChangeRequest,
+        authority: caller.publicKey,
+      } as any)
+      .signers([caller])
+      .rpc();
   const [timelockPda] = PublicKey.findProgramAddressSync(
     [Buffer.from("timelock")],
     program.programId
@@ -1827,6 +1838,36 @@ describe("zynk-mantle", () => {
     assert.isTrue(request.reqBy.equals(partner2.publicKey));
     await acknowledgeAdminChange(GUARDIAN_KEYPAIR);
     await executeAdminChange(ADMIN_KEYPAIR);
+    assert.isTrue(
+      (await program.account.mvault.fetch(mvault)).admin.equals(originalAdmin)
+    );
+
+    await requestAdminChange(partner.publicKey);
+    await acknowledgeAdminChange(GUARDIAN_KEYPAIR);
+    await executeAdminChange(ADMIN_KEYPAIR);
+
+    await requestAdminChange(partner2.publicKey, partner);
+    await expectRefusal(() => cancelAdminChange(intruder), /Unauthorized/);
+    await acknowledgeAdminChange(GUARDIAN_KEYPAIR);
+    await cancelAdminChange(partner);
+    assert.isNull(
+      await program.account.adminChangeRequest.fetchNullable(adminChangeRequest)
+    );
+
+    await requestAdminChange(originalAdmin);
+    await cancelAdminChange(ADMIN_KEYPAIR);
+    assert.isNull(
+      await program.account.adminChangeRequest.fetchNullable(adminChangeRequest)
+    );
+    assert.isTrue(
+      (await program.account.mvault.fetch(mvault)).admin.equals(
+        partner.publicKey
+      )
+    );
+
+    await requestAdminChange(originalAdmin);
+    await acknowledgeAdminChange(GUARDIAN_KEYPAIR);
+    await executeAdminChange(partner);
     assert.isTrue(
       (await program.account.mvault.fetch(mvault)).admin.equals(originalAdmin)
     );

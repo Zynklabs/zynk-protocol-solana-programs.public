@@ -185,3 +185,9 @@ pub struct AdminChangeExecuted {
     pub ack_by: Option<Pubkey>,
     pub timestamp: i64,
 }
+
+#[event]
+pub struct AdminChangeCancelled {
+    pub request: Pubkey,
+    pub authority: Pubkey,
+}

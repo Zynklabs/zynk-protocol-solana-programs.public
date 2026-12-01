@@ -77,6 +77,14 @@ pub(crate) fn acknowledge_admin_change(ctx: Context<AcknowledgeAdminChange>) -> 
     Ok(())
 }
 
+pub(crate) fn cancel_admin_change(ctx: Context<CancelAdminChange>) -> Result<()> {
+    let request = ctx.accounts.admin_change_request.key();
+    let authority = ctx.accounts.authority.key();
+
+    emit!(AdminChangeCancelled { request, authority });
+    Ok(())
+}
+
 pub(crate) fn execute_admin_change(ctx: Context<ExecuteAdminChange>) -> Result<()> {
     let authority = ctx.accounts.authority.key();
     let request = &ctx.accounts.admin_change_request;

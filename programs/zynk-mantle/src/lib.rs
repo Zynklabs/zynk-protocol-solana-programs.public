@@ -78,6 +78,10 @@ pub mod zynk_mantle {
         instructions::config::execute_admin_change(ctx)
     }
 
+    pub fn cancel_admin_change(ctx: Context<CancelAdminChange>) -> Result<()> {
+        instructions::config::cancel_admin_change(ctx)
+    }
+
     pub fn execute<'info>(
         ctx: Context<'_, '_, '_, 'info, Execute<'info>>,
         plan: ExecutePlan,

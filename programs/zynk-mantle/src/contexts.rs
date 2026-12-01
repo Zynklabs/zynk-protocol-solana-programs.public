@@ -192,6 +192,30 @@ pub struct ExecuteAdminChange<'info> {
 }
 
 #[derive(Accounts)]
+pub struct CancelAdminChange<'info> {
+    #[account(seeds = [zynk_core::CONFIG_SEED], seeds::program = ZynkCore::id(), bump)]
+    pub config: Account<'info, zynk_core::Config>,
+
+    #[account(seeds = [MVAULT_SEED], bump)]
+    pub mvault: Account<'info, Mvault>,
+
+    #[account(
+        mut,
+        seeds = [ADMIN_CHANGE_REQUEST_SEED],
+        bump,
+        close = authority
+    )]
+    pub admin_change_request: Account<'info, AdminChangeRequest>,
+
+    #[account(
+        mut,
+        constraint = authority.key() == config.admin || authority.key() == mvault.admin
+            @ zynk_core::CoreError::Unauthorized
+    )]
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
 #[instruction(plan: ExecutePlan)]
 pub struct Execute<'info> {
     #[account(
